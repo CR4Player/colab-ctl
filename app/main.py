@@ -299,8 +299,8 @@ if not os.path.exists(LLDIR + "/llama-server"):
 if not os.path.exists(LLDIR + "/libcudart.so.12"):
     say("fix cudart into", LLDIR)
     sh('cp "%s"/cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64/lib/*.so* "%s"/ 2>/dev/null' % (LL, LLDIR))
-    sh('find "%s" -name "libcudart.so*" -exec cp -a {} "%s"/ \\; 2>/dev/null' % (LL, LLDIR))
-    sh('find "%s" -name "libcublas*.so*" -exec cp -a {} "%s"/ \\; 2>/dev/null' % (LL, LLDIR))
+    sh('find "%s" -name "libcudart.so*" -exec cp -a {{}} "%s"/ \\; 2>/dev/null' % (LL, LLDIR))
+    sh('find "%s" -name "libcublas*.so*" -exec cp -a {{}} "%s"/ \\; 2>/dev/null' % (LL, LLDIR))
 
 say("runtime present:", os.path.exists(LLDIR + "/llama-server"))
 say("gpu:", sh("nvidia-smi --query-gpu=name,memory.total --format=csv,noheader").stdout.strip())
