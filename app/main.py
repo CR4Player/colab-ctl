@@ -98,6 +98,7 @@ STATE: dict = {
 
 TUNNEL_PROC: subprocess.Popen | None = None
 BOOT_PROC: subprocess.Popen | None = None
+BOOT_RETRY: dict = {"done": False, "n": 0}
 TUNNEL_RETRY: dict = {"next": 0.0, "delay": 20}
 TUNNEL_FAILS: dict = {"n": 0}
 CLI_LOCK = threading.Lock()
@@ -312,8 +313,8 @@ if not os.path.exists(LLDIR + "/llama-server"):
 if not os.path.exists(LLDIR + "/libcudart.so.12"):
     say("fix cudart into", LLDIR)
     sh('cp "%s"/cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64/lib/*.so* "%s"/ 2>/dev/null' % (LL, LLDIR))
-    sh('find "%s" -name "libcudart.so*" -exec cp -a {{}} "%s"/ \\; 2>/dev/null' % (LL, LLDIR))
-    sh('find "%s" -name "libcublas*.so*" -exec cp -a {{}} "%s"/ \\; 2>/dev/null' % (LL, LLDIR))
+    sh('find "%s" -name "libcudart.so*" -exec cp -a {{}} "%s"/ + 2>/dev/null' % (LL, LLDIR))
+    sh('find "%s" -name "libcublas*.so*" -exec cp -a {{}} "%s"/ + 2>/dev/null' % (LL, LLDIR))
 
 say("runtime present:", os.path.exists(LLDIR + "/llama-server"))
 say("gpu:", sh("nvidia-smi --query-gpu=name,memory.total --format=csv,noheader").stdout.strip())
@@ -390,6 +391,21 @@ def kill_bootstrap() -> None:
             os.killpg(os.getpgid(p.pid), signal.SIGTERM)
         except Exception:
             pass
+
+
+def boot_died_kernel() -> bool:
+    """引导进程退出且日志显示是内核连接丢失（不是普通报错）→ 值得重跑一次。"""
+    p = BOOT_PROC
+    if p is None or p.poll() is None:
+        return False
+    f = LOGS / "bootstrap.log"
+    if not f.exists():
+        return False
+    try:
+        tail = f.read_text("utf-8", errors="replace")[-6000:]
+    except Exception:
+        return False
+    return ("Connection was lost" in tail) or ("Kernel died" in tail)
 
 
 def boot_tail(n: int = 6) -> str:
@@ -524,6 +540,7 @@ def do_start() -> None:
                 raise RuntimeError("隧道建立失败（可查看 tunnel.log）")
 
         set_state(step="远程下载运行时与模型（首次约 5–10 分钟）")
+        BOOT_RETRY.update(done=False, n=0)
         start_bootstrap(session, key, s)
 
         set_state(state="running", step="等待模型就绪", health=False, last_activity=now())
@@ -564,6 +581,15 @@ def tick() -> None:
                 return
         elif boot_tail():
             STATE["boot_tail"] = boot_tail()
+        if not health and not BOOT_RETRY["done"] and boot_died_kernel():
+            # Colab 内核偶发 "Connection was lost."：/content 还在，重跑只补隧道后那段，几乎不下载
+            BOOT_RETRY.update(done=True, n=BOOT_RETRY["n"] + 1)
+            log_to("panel", "bootstrap died with 'Connection was lost', retrying once")
+            set_state(step="内核掉线，自动重跑引导（复用已下载文件）")
+            try:
+                start_bootstrap(STATE.get("session") or s["session_name"], s["preset"], s)
+            except Exception as e:
+                log_to("panel", f"bootstrap retry failed: {e}")
         if not tunnel_alive():
             if now() < TUNNEL_RETRY["next"]:
                 return

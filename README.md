@@ -133,10 +133,14 @@ SSE 流式响应逐块转发。
 ## 已知边界
 
 - **CU 按会话开机时长计**，不是按 GPU 忙闲；所以「忘了关」是唯一的烧钱方式，空闲自动停就是为它设的。
-- Colab 平台侧会残留 SSH 会话，隧道重连必须带 `--force`，否则报 `HTTP 429 already-active`。
+- Colab 平台侧会残留 SSH 会话，隧道要 `--force` 才能抢回来；但 `--force` 会先杀远端 sshd，紧接着的连接会 `Permission denied (publickey)`。稳态做法是**不带 `--force`**，配 `StrictHostKeyChecking=no` + `-i <key> -o IdentitiesOnly=yes`。
+- **`colab ssh` 的密钥是平台侧授权的**：公钥通过 `X-Colab-Ssh-Pubkey` 头带给平台（`colab_cli/commands/ssh.py`），写 VM 里的 `/root/.ssh/authorized_keys` 没用（`colab exec` 在容器命名空间，sshd 在宿主侧）。所以重装环境后要 `sync_pubkey`。
+- **`RuntimeError: Connection was lost.`**（引导日志里出现）：Colab 内核偶发掉线，不是模型问题。面板会自动重跑一次 bootstrap（`/content` 还在，几乎不重新下载）；连续两次都掉就点「停止」再点「启动」。
+- **`SyntaxWarning: invalid escape sequence '\;'`**：旧引导脚本的 `find ... -exec cp -a {} \;` 在 Python 字符串里会告警，已改成 `-exec cp -a {} DEST/ +`，无副作用。
 - `colab exec` 默认 30 s 无输出就超时，长时间任务必须 `--timeout 0`，脚本里要定期 `print` 心跳。
 - Drive 挂载（DriveFS）在这种 CLI runtime 上起不来，别指望把模型放 Drive 直读。
 - **`colab ssh -s NAME` 在会话不存在时会自动建一个 CPU 会话**（不指定 GPU 就是默认 CPU 档）。
   这个坑踩过一次：隧道对着一个已停止的会话名重连，平台顺手造了个 CPU 会话，计费 0.08 CU/h。
   面板已加防护——起隧道前先 `colab status` 确认会话真的存在，否则直接跳过。
+- **`/secrets` 只在 `/data/home` 缺文件时播种**，容器里刷新过的 OAuth token 以 `/data/home` 为准；否则重建容器会把旧 token 盖回去，表现为「需要重新登录 Colab」。
 - 一次只能有一个会话：`colab new` 之前必须 `colab stop` 掉旧的。
