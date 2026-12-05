@@ -24,4 +24,6 @@ if [ -f /secrets/known_hosts ]; then
 fi
 
 echo "[entrypoint] colab: $(command -v colab || echo missing)  data: /data"
+# 8091 = 思考强度改写代理（客户端 → 代理 → 127.0.0.1:8090 的隧道）
+uvicorn proxy:app --host 0.0.0.0 --port 8091 --app-dir /app --log-level warning &
 exec uvicorn main:app --host 0.0.0.0 --port 8099 --app-dir /app

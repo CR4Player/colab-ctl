@@ -40,6 +40,8 @@ DEFAULTS = {
     "auto_stop": True,
     "api_token": "",
     "llama_api_key": "qwen4-local-2026",
+    "model_alias": "qwen4-abl",
+    "reasoning": "high",  # off | auto | low | high | xhigh（实测模板档位）
     "session_name": "ctl",
     "port": 8090,
 }
@@ -259,6 +261,17 @@ CTX = {preset["ctx"]}
 NP = {preset["np"]}
 PLE_CPU = {preset["ple_cpu"]!r}
 APIKEY = {s["llama_api_key"]!r}
+ALIAS = {s.get("model_alias", "qwen4-abl")!r}
+REASONING = {s.get("reasoning", "high")!r}
+# off   -> --reasoning off（模板 effort 直接为 off，预闭合 <think>）
+# auto  -> 两个参数都不传，交给会话/模板默认（等于 high，但允许客户端自行发 enable_thinking=false）
+# low/high/xhigh -> 实测模板支持的档位
+if REASONING == "off":
+    REASON_ARGS = ["--reasoning", "off"]
+elif REASONING in ("low", "high", "xhigh"):
+    REASON_ARGS = ["--reasoning", "on", "--reasoning-effort", REASONING]
+else:
+    REASON_ARGS = []
 PORT = {s["port"]}
 SHARDS = [{shards}]
 HF = {HF_REPO!r}
@@ -319,9 +332,11 @@ time.sleep(2)
 
 cmd = [LLDIR + "/llama-server", "-m", MODELS + "/" + SHARDS[0][0],
        "-ngl", "99", "-fit", "off", "-fa", "on",
-       "-c", str(CTX), "-np", str(NP), "--jinja", "--alias", "qwen4-abl",
-       "--api-key", APIKEY, "--reasoning", "on", "--reasoning-effort", "high",
-       "--temp", "0.9", "--top-p", "0.95", "--top-k", "40", "--repeat-penalty", "1.05",
+       "-c", str(CTX), "-np", str(NP), "--jinja", "--alias", ALIAS,
+       "--api-key", APIKEY,
+       *REASON_ARGS,
+       "--temp", "0.85", "--top-p", "0.92", "--top-k", "60",
+       "--min-p", "0.05", "--repeat-penalty", "1.10", "--presence-penalty", "0.2",
        "--host", "127.0.0.1", "--port", str(PORT)]
 if PLE_CPU:
     cmd += ["-ot", "per_layer_token_embd=CPU"]
@@ -649,6 +664,18 @@ def api_state(request: Request) -> dict:
     st["presets"] = {k: v["label"] for k, v in PRESETS.items()}
     st["uptime"] = int(now() - st["since"]) if st["since"] else 0
     st["tunnel"] = tunnel_alive()
+    # 给客户端的接入参数：面板所在主机的局域网地址（从请求 Host 推断），不是容器的 127.0.0.1
+    host = (request.headers.get("host") or "").split(":")[0] or "127.0.0.1"
+    st["endpoint"] = {
+        "base_url": f"http://{host}:{s['port']}/v1",
+        "proxy_base_url": f"http://{host}:8091/v1",
+        "proxy_port": 8091,
+        "api_key": s["llama_api_key"],
+        "model": s.get("model_alias", "qwen4-abl"),
+        "port": s["port"],
+        "reasoning": s.get("reasoning", "high"),
+        "ready": bool(st.get("health")),
+    }
     return st
 
 
@@ -693,6 +720,10 @@ async def api_set_settings(request: Request) -> dict:
         patch["api_token"] = str(body["api_token"])
     if "llama_api_key" in body and str(body["llama_api_key"]).strip():
         patch["llama_api_key"] = str(body["llama_api_key"]).strip()
+    if "model_alias" in body and str(body["model_alias"]).strip():
+        patch["model_alias"] = str(body["model_alias"]).strip()[:48]
+    if "reasoning" in body and str(body["reasoning"]) in ("off", "auto", "low", "high", "xhigh"):
+        patch["reasoning"] = str(body["reasoning"])
     if "session_name" in body and str(body["session_name"]).strip():
         patch["session_name"] = str(body["session_name"]).strip()[:32]
     s = save_settings(patch)
@@ -741,3 +772,4 @@ def index() -> HTMLResponse:
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+

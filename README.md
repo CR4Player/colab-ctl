@@ -85,6 +85,51 @@ docker compose up -d --build
 下两个 GGUF 分片、起 `llama-server`。`/content` 是临时盘，所以每次新会话都会重下一遍
 （HF 直连 90–140 MB/s，Q8 约 7 分钟，Q2 约 4 分钟）。
 
+## 思考强度（实测）
+
+Qwen4-35B-A3B 的 chat 模板（`/props` → `chat_template_caps`）实测结果：
+
+| 取值 | 结果 | 说明 |
+|---|---|---|
+| `low` / `high` / `xhigh` | ✅ 生效 | 模板只认这三档；`high` 是默认 |
+| `minimal` / `medium` / `max` | ❌ HTTP 400 | `reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh` |
+| `none` / `off`（顶层字段） | ⚠️ 200 但被静默忽略 | 渲染仍是 `high`，思考照常发生 |
+| `auto` / `on` / 其他任意值 | ❌ HTTP 500 | Jinja `raise_exception('Unexpected reasoning effort ...')` |
+
+**真正关掉思考**只有两条路：
+
+1. 服务端启动参数 `--reasoning off`（面板「思考强度」选 `off` 就是这个）；此时模板渲染
+   `Reasoning effort is set to off.` 且预闭合 `<think></think>`，实测 `reasoning_content` 长度 0、
+   短问答 78 token / 3.2 s。
+2. 客户端按请求发 `"chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "off"}`。
+
+注意两者互斥：服务端带 `--reasoning on --reasoning-effort high` 时，再发 `enable_thinking=false`
+会 500（`Conflicting thinking settings`）；服务端 `--reasoning off` 时，客户端发 `low/high/xhigh`
+同样 500。所以面板的 `auto` 档是「两个参数都不传」，留给客户端自己决定。
+
+Cherry Studio 的「思考强度：默认/关闭/自动」对这套服务端的实际效果：默认 = 用服务端设置；
+**关闭 = 发 `none`，会被静默忽略（仍思考）**；自动 = 发 `auto` 会 500。要做「一键关思考」，
+要么把服务端切成 `off`，要么在中间加一层改写 `chat_template_kwargs` 的代理。
+
+## 改写代理（8091）
+
+容器里除了面板（8099）还起了一个薄代理 `app/proxy.py`：`8091 → 127.0.0.1:8090`（容器内的隧道）。
+它只改写 `/v1/chat/completions` 的请求体，其它路径原样透传（`/health`、`/props`、`/v1/models`、`/slots`），
+SSE 流式响应逐块转发。
+
+| 客户端发来的 | 代理改写为 | 效果 |
+|---|---|---|
+| `reasoning_effort: none / off / false` 或 `enable_thinking: false` | `chat_template_kwargs:{enable_thinking:false, reasoning_effort:off}` | 真正关思考 |
+| `reasoning_effort: auto / default` 或不发 | 不干预 | 用服务端默认 |
+| `minimal` / `medium` / `max` | `low` / `high` / `xhigh` | 不再 400/500 |
+| `low` / `high` / `xhigh` | 原样转成 kwargs | 正常 |
+| 其它未知值 | 丢弃 | 避免 Jinja 500 |
+
+- 响应头 `x-proxy-effort` 会带上本次决策（`off`、`medium->high`、`passthrough` …），排查时看这个最快。
+- `GET /proxy/health` 返回上游健康与各决策计数。
+- 客户端把 Base URL 填 `http://<NAS>:8091/v1` 即可；直连 `8090` 仍然可用，但就没有改写能力。
+- Cherry Studio 的「思考强度：关闭」正是走 `none`，所以必须让它连 8091 才有效。
+
 ## 已知边界
 
 - **CU 按会话开机时长计**，不是按 GPU 忙闲；所以「忘了关」是唯一的烧钱方式，空闲自动停就是为它设的。

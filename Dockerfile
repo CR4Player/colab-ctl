@@ -17,5 +17,5 @@ COPY app /app
 RUN chmod +x /app/entrypoint.sh \
  && mkdir -p /data
 
-EXPOSE 8099 8090
+EXPOSE 8099 8090 8091
 ENTRYPOINT ["/app/entrypoint.sh"]
