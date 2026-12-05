@@ -1,3 +1,4 @@
+# 本地构建版：docker compose up -d --build
 services:
   colab-ctl:
     build:
@@ -10,3 +11,8 @@ services:
       - "8099:8099"   # Web 控制台
       - "8090:8090"   # 模型端点（隧道在容器内监听，直连）
       - "8091:8091"   # 思考强度改写代理（推荐给客户端用）
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/data                 # settings.json / usage.db / home（含 OAuth keyring、ssh key）
+      - ./secrets:/secrets:ro        # 首启灌入的密钥，之后以 /data/home 为准

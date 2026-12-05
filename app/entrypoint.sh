@@ -10,17 +10,23 @@ export PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
 mkdir -p "$HOME/.ssh" "$HOME/.local/share/python_keyring" \
          /data/logs /data/tmp /data/config
 
-if [ -f /secrets/id_ed25519 ]; then
-  install -m 600 /secrets/id_ed25519 "$HOME/.ssh/id_ed25519"
-fi
-if [ -f /secrets/id_ed25519.pub ]; then
-  install -m 644 /secrets/id_ed25519.pub "$HOME/.ssh/id_ed25519.pub"
-fi
-if [ -f /secrets/keyring_pass.cfg ]; then
-  install -m 600 /secrets/keyring_pass.cfg "$HOME/.local/share/python_keyring/keyring_pass.cfg"
-fi
-if [ -f /secrets/known_hosts ]; then
-  install -m 600 /secrets/known_hosts "$HOME/.ssh/known_hosts"
+# 只在目标不存在时从 /secrets 播种：容器里刷新过的 OAuth token 必须留在 /data/home，
+# 否则每次重建容器都会被旧的 /secrets 副本覆盖，表现为「OAuth token 失效，需要重新登录」。
+seed() {
+  if [ -f "$1" ] && [ ! -f "$2" ]; then
+    install -m "$3" "$1" "$2"
+    echo "[entrypoint] seeded $2 from $1"
+  fi
+}
+
+seed /secrets/id_ed25519     "$HOME/.ssh/id_ed25519" 600
+seed /secrets/id_ed25519.pub "$HOME/.ssh/id_ed25519.pub" 644
+seed /secrets/keyring_pass.cfg "$HOME/.local/share/python_keyring/keyring_pass.cfg" 600
+seed /secrets/known_hosts    "$HOME/.ssh/known_hosts" 600
+
+if [ -f /secrets/keyring_pass.cfg ] && ! cmp -s /secrets/keyring_pass.cfg \
+     "$HOME/.local/share/python_keyring/keyring_pass.cfg"; then
+  echo "[entrypoint] note: /data/home 里的 keyring 与 /secrets 不同（以 /data/home 为准）"
 fi
 
 echo "[entrypoint] colab: $(command -v colab || echo missing)  data: /data"
