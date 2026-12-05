@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>colab-ctl</title>
+<style>
+  :root { --bg:#0f1216; --card:#171c22; --line:#242c36; --fg:#dfe6ef; --dim:#8899ab;
+          --ok:#3fb950; --warn:#d29922; --err:#f85149; --accent:#4c8dff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.5 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif; }
+  header { padding:18px 22px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; font-weight:600; letter-spacing:.3px; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:12px; background:#222a33; color:var(--dim); }
+  .badge.running { background:rgba(63,185,80,.15); color:var(--ok); }
+  .badge.starting,.badge.stopping { background:rgba(210,153,34,.15); color:var(--warn); }
+  .badge.error { background:rgba(248,81,73,.15); color:var(--err); }
+  main { padding:20px 22px; display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card h2 { font-size:13px; margin:0 0 12px; color:var(--dim); font-weight:600; letter-spacing:.4px; text-transform:uppercase; }
+  .row { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px dashed rgba(255,255,255,.05); }
+  .row:last-child { border-bottom:0; }
+  .v { font-variant-numeric:tabular-nums; }
+  .actions { display:flex; gap:10px; margin-top:14px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 16px; font-size:14px; cursor:pointer; }
+  button.ghost { background:#222a33; color:var(--fg); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  input,select { background:#0d1116; color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:7px 9px; font-size:14px; width:100%; }
+  label { display:block; margin:10px 0 4px; font-size:12px; color:var(--dim); }
+  .hint { font-size:12px; color:var(--dim); margin-top:8px; }
+  #err { color:var(--err); font-size:12px; margin-top:8px; word-break:break-all; }
+  pre { margin:0; background:#0b0e12; border:1px solid var(--line); border-radius:8px;
+        padding:12px; height:260px; overflow:auto; font-size:12px; line-height:1.45; color:#b8c6d6; white-space:pre-wrap; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; }
+  .tabs button { background:#222a33; color:var(--dim); padding:5px 10px; font-size:12px; }
+  .tabs button.on { background:var(--accent); color:#fff; }
+  .bar { height:6px; background:#222a33; border-radius:3px; overflow:hidden; margin-top:6px; }
+  .bar > i { display:block; height:100%; background:var(--warn); width:0; transition:width .3s; }
+  footer { padding:10px 22px 26px; color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>colab-ctl</h1>
+  <span id="state" class="badge">…</span>
+  <span id="step" class="badge"></span>
+  <span style="flex:1"></span>
+  <span id="clock" class="badge"></span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>控制</h2>
+    <div class="row"><span>预设</span><span id="preset" class="v">—</span></div>
+    <div class="row"><span>会话</span><span id="session" class="v">—</span></div>
+    <div class="row"><span>模型端点</span><span id="health" class="v">—</span></div>
+    <div class="row"><span>运行时长</span><span id="uptime" class="v">—</span></div>
+    <div class="row"><span>空闲 / 阈值</span><span id="idle" class="v">—</span></div>
+    <div class="bar"><i id="idlebar"></i></div>
+    <div class="actions">
+      <button id="btnStart">启动</button>
+      <button id="btnStop" class="ghost">停止</button>
+    </div>
+    <div id="err"></div>
+    <div class="hint" id="boot"></div>
+  </section>
+
+  <section class="card">
+    <h2>用量</h2>
+    <div class="row"><span>CU 余额</span><span id="balance" class="v">—</span></div>
+    <div class="row"><span>当前费率</span><span id="rate" class="v">—</span></div>
+    <div class="row"><span>本月已用</span><span id="spent" class="v">—</span></div>
+    <div class="row"><span>折合时长</span><span id="hours" class="v">—</span></div>
+    <div class="row"><span>活动占用</span><span id="assign" class="v">—</span></div>
+    <div class="hint">CU 按会话开机时长计费，与 GPU 忙闲无关；空闲阈值到期会自动停止。</div>
+  </section>
+
+  <section class="card">
+    <h2>设置</h2>
+    <label>GPU × 量化档</label>
+    <select id="fPreset"></select>
+    <label>空闲自动停（分钟）</label>
+    <input id="fIdle" type="number" min="1" max="600" step="1">
+    <label><input id="fAuto" type="checkbox" style="width:auto;margin-right:8px"> 启用空闲自动停止</label>
+    <label>面板访问令牌（留空 = 不校验）</label>
+    <input id="fToken" type="password" placeholder="可选">
+    <div class="actions"><button id="btnSave" class="ghost">保存设置</button></div>
+    <div class="hint" id="saved"></div>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <h2>日志</h2>
+    <div class="tabs">
+      <button data-log="panel" class="on">面板</button>
+      <button data-log="tunnel">隧道</button>
+      <button data-log="bootstrap">引导</button>
+      <span style="flex:1"></span>
+      <button id="btnLogRefresh" class="ghost">刷新</button>
+    </div>
+    <pre id="logbox">加载中…</pre>
+  </section>
+</main>
+
+<footer>colab-ctl · 局域网控制台 · 不消耗 CU</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+let logName = 'panel';
+let lastState = null;
+
+function token() { return localStorage.getItem('ctl_token') || ''; }
+function headers(extra) {
+  const h = Object.assign({'Content-Type': 'application/json'}, extra || {});
+  if (token()) h['X-Token'] = token();
+  return h;
+}
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({headers: headers()}, opts || {}));
+  if (!r.ok) throw new Error(path + ' → ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  return r.json();
+}
+const fmtDur = s => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return h ? `${h}h${String(m).padStart(2,'0')}m` : (m ? `${m}m${String(x).padStart(2,'0')}s` : `${x}s`);
+};
+
+async function refresh() {
+  try {
+    const st = await api('/api/state');
+    lastState = st;
+    $('state').textContent = st.state;
+    $('state').className = 'badge ' + st.state;
+    $('step').textContent = st.step || '';
+    $('preset').textContent = (st.presets && st.presets[st.settings.preset]) || st.settings.preset;
+    $('session').textContent = st.session || st.settings.session_name;
+    $('health').textContent = st.health ? '就绪' : (st.state === 'running' ? '启动中…' : '未运行');
+    $('health').style.color = st.health ? 'var(--ok)' : 'var(--dim)';
+    $('uptime').textContent = st.state === 'running' ? fmtDur(st.uptime) : '—';
+    const limit = st.idle_limit || 900;
+    $('idle').textContent = st.state === 'running' ? `${fmtDur(st.idle_seconds)} / ${fmtDur(limit)}` : '—';
+    $('idlebar').style.width = st.state === 'running' ? Math.min(100, st.idle_seconds / limit * 100) + '%' : '0';
+    $('balance').textContent = st.balance != null ? st.balance.toFixed(2) + ' CU' : '—';
+    $('rate').textContent = st.rate != null ? st.rate.toFixed(2) + ' CU/h' : '—';
+    $('assign').textContent = st.active_assignments ?? '—';
+    $('err').textContent = st.error || '';
+    $('boot').textContent = st.boot_tail || '';
+    $('btnStart').disabled = !(st.state === 'stopped' || st.state === 'error');
+    $('btnStop').disabled = (st.state === 'stopped' || st.state === 'stopping');
+
+    if (!window._formInit) {
+      window._formInit = true;
+      const sel = $('fPreset');
+      for (const [k, v] of Object.entries(st.presets || {})) {
+        const o = document.createElement('option'); o.value = k; o.textContent = v; sel.appendChild(o);
+      }
+      sel.value = st.settings.preset;
+      $('fIdle').value = st.settings.idle_minutes;
+      $('fAuto').checked = !!st.settings.auto_stop;
+      $('fToken').value = token() || st.settings.api_token || '';
+    }
+  } catch (e) {
+    $('state').textContent = '连接失败';
+    $('state').className = 'badge error';
+    $('step').textContent = String(e.message || e).slice(0, 120);
+  }
+  $('clock').textContent = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+}
+
+async function loadUsage() {
+  try {
+    const u = await api('/api/usage?hours=720');
+    $('spent').textContent = u.month_spent != null ? u.month_spent.toFixed(2) + ' CU' : '—';
+    $('hours').textContent = u.month_hours != null ? u.month_hours.toFixed(1) + ' h（按 12.35 CU/h）' : '—';
+  } catch (e) {}
+}
+
+async function loadLog() {
+  try {
+    const d = await api('/api/logs?name=' + logName + '&lines=200');
+    const box = $('logbox');
+    box.textContent = d.text || '(空)';
+    box.scrollTop = box.scrollHeight;
+  } catch (e) { $('logbox').textContent = String(e.message || e); }
+}
+
+$('btnStart').onclick = async () => {
+  try { await api('/api/start', {method:'POST'}); } catch (e) { alert(e.message); }
+  refresh();
+};
+$('btnStop').onclick = async () => {
+  if (!confirm('停止会话？CU 计费会立即结束。')) return;
+  try { await api('/api/stop', {method:'POST'}); } catch (e) { alert(e.message); }
+  refresh();
+};
+$('btnSave').onclick = async () => {
+  const body = {
+    preset: $('fPreset').value,
+    idle_minutes: parseInt($('fIdle').value || '15', 10),
+    auto_stop: $('fAuto').checked,
+    api_token: $('fToken').value,
+  };
+  try {
+    await api('/api/settings', {method:'POST', body: JSON.stringify(body)});
+    localStorage.setItem('ctl_token', body.api_token || '');
+    $('saved').textContent = '已保存 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  } catch (e) { $('saved').textContent = String(e.message || e); }
+};
+document.querySelectorAll('.tabs button[data-log]').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.tabs button[data-log]').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    logName = b.dataset.log;
+    loadLog();
+  };
+});
+$('btnLogRefresh').onclick = loadLog;
+
+refresh();
+loadUsage();
+loadLog();
+setInterval(refresh, 2000);
+setInterval(loadUsage, 30000);
+setInterval(loadLog, 5000);
+</script>
+</body>
+</html>

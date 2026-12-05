@@ -1,0 +1,7 @@
+data
+secrets
+tmp
+.git
+.github
+__pycache__
+*.log

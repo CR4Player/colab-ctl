@@ -1,0 +1,22 @@
+# 镜像版：不构建，直接拉 GHCR 上的 amd64 镜像。群晖 / 任意 Docker 主机都用这份。
+services:
+  colab-ctl:
+    image: ghcr.io/cr4player/colab-ctl:latest
+    container_name: colab-ctl
+    restart: unless-stopped
+    ports:
+      - "8099:8099"   # Web 控制台
+      - "8090:8090"   # 模型端点（隧道在容器内监听）
+    volumes:
+      - ./data:/data
+      - ./secrets:/secrets:ro
+    environment:
+      - TZ=Asia/Shanghai
+      - CTL_DATA=/data
+      - PYTHONUNBUFFERED=1
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/api/health',timeout=3)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
