@@ -145,15 +145,17 @@
 
   .spacer { flex: 1; min-width: 8px; }
   .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .top-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+  @media (max-width: 680px) { .top-sep { display: none; } }
   .heartbeat {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--ok);
-    opacity: 0.45;
+    opacity: 0.55;
     transition: opacity .25s, transform .25s;
   }
-  .heartbeat.beat { opacity: 1; transform: scale(1.35); }
+  .heartbeat.beat { opacity: 1; transform: scale(1.4); }
 
   /* Layout Container */
   .shell {
@@ -183,6 +185,8 @@
   }
 
   .kpi-card {
+    position: relative;
+    overflow: hidden;
     padding: 14px 16px;
     display: flex;
     flex-direction: column;
@@ -196,6 +200,7 @@
     font-size: 12px;
     color: var(--muted);
     font-weight: 500;
+    min-height: 18px;
   }
   .kpi-val {
     font-size: 22px;
@@ -216,13 +221,15 @@
 
   /* Native progress bar per Modern Web Guidance */
   progress.watchdog {
+    position: absolute;
+    inset: auto 0 0 0;
     appearance: none;
     border: 0 solid;
     width: 100%;
-    height: 6px;
-    border-radius: 999px;
+    height: 3px;
+    border-radius: 0;
     overflow: clip;
-    background: var(--surface-3);
+    background: rgba(255, 255, 255, 0.04);
     --progress-bar-fill: var(--ok);
   }
   progress.watchdog.warn { --progress-bar-fill: var(--warn); }
@@ -230,12 +237,10 @@
   progress.watchdog::-webkit-progress-bar { background: transparent; }
   progress.watchdog::-webkit-progress-value {
     background: var(--progress-bar-fill);
-    border-radius: 999px;
     transition: inline-size 0.35s ease, background-color 0.25s ease;
   }
   progress.watchdog::-moz-progress-bar {
     background: var(--progress-bar-fill);
-    border-radius: 999px;
   }
 
   /* Control & Pipeline Card */
@@ -246,6 +251,30 @@
     gap: 12px;
     margin-bottom: 14px;
     flex-wrap: wrap;
+  }
+  .ctrl-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .ctrl-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .ctrl-spec {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+  .ctrl-status {
+    font-size: 12px;
+    color: var(--info);
+    font-family: var(--mono);
   }
   .card-title {
     display: inline-flex;
@@ -260,13 +289,6 @@
   }
   .card-title svg { color: var(--accent-hi); }
 
-  .control-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    flex-wrap: wrap;
-  }
   .btn-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
   button, .btn {
@@ -326,12 +348,13 @@
   /* 5-Stage Connected Progress Pipeline */
   .pipeline {
     position: relative;
-    margin-top: 16px;
-    padding-top: 2px;
+    margin-top: 12px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
   }
   .pipe-track {
     position: absolute;
-    top: 15px;
+    top: 27px;
     left: 10%;
     right: 10%;
     height: 4px;
@@ -400,7 +423,7 @@
     box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.18);
   }
   @media (max-width: 560px) {
-    .pipe-track { top: 13px; }
+    .pipe-track { top: 25px; }
     .stage { font-size: 11px; gap: 5px; }
     .stage-idx { width: 26px; height: 26px; font-size: 11px; }
   }
@@ -697,9 +720,10 @@
   .preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; font-size: 13px; }
   .preset-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--muted); }
 
-  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-bottom: 10px; }
   @media (max-width: 560px) { .form-grid { grid-template-columns: 1fr; } }
   .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+  .form-grid .field { margin-bottom: 0; }
   .field-label {
     display: flex;
     align-items: center;
@@ -707,43 +731,119 @@
     gap: 8px;
     font-size: 12px;
     color: var(--muted);
+    min-height: 20px;
   }
   input[type="text"], input[type="number"], input[type="password"], input[type="search"], select {
     width: 100%;
+    height: 36px;
     background: #0b0f15;
     color: var(--fg);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    padding: 8px 10px;
+    padding: 0 10px;
     font: 13.5px/1.3 var(--sans);
-    transition: border-color .15s;
+    transition: border-color .15s, opacity .15s;
   }
-  input:hover, select:hover { border-color: var(--border-strong); }
+  input:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--border-strong); }
+  input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+  .log-filter { width: 190px !important; height: 30px !important; padding: 0 9px !important; font-size: 12.5px !important; }
 
   .input-group { display: flex; gap: 6px; align-items: center; }
   .input-group input { flex: 1; min-width: 0; }
+  .input-group .icon-btn { height: 36px; width: 36px; padding: 0; }
 
-  .switch-row {
+  .pill-switch {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    cursor: pointer;
+    flex: 0 0 auto;
+    margin: 0;
+    transition: background-color .18s, border-color .18s;
+  }
+  .pill-switch::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: transform .18s, background-color .18s;
+  }
+  .pill-switch:checked {
+    background: var(--accent);
+    border-color: rgba(96, 165, 250, 0.7);
+  }
+  .pill-switch:checked::before {
+    transform: translateX(16px);
+    background: #fff;
+  }
+
+  .toggle-box {
+    background: #0b0f15;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    transition: border-color .15s;
+  }
+  .toggle-box.is-on { border-color: rgba(59, 130, 246, 0.28); }
+  .tb-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 9px 11px;
-    border-radius: var(--radius-sm);
-    background: #0b0f15;
+  }
+  .tb-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .tb-tag {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    margin-bottom: 10px;
-    cursor: pointer;
+    color: var(--dim);
   }
-  input[type="checkbox"][switch], input[type="checkbox"].toggle {
-    accent-color: var(--accent);
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    cursor: pointer;
+  .tb-tag.on {
+    background: rgba(34, 197, 94, 0.12);
+    border-color: rgba(34, 197, 94, 0.35);
+    color: #86efac;
   }
+  .tb-body {
+    margin-top: 9px;
+    padding-top: 9px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    transition: opacity .15s;
+  }
+  .toggle-box.is-off .tb-body { opacity: 0.45; }
+  .num-unit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .num-unit input { width: 78px; flex: 0 0 78px; text-align: center; }
+  .num-unit span { font-size: 12px; color: var(--muted); white-space: nowrap; }
 
-  .quick-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .quick-chips { display: flex; gap: 5px; flex-wrap: wrap; }
   .form-foot {
     display: flex;
     align-items: center;
@@ -899,10 +999,7 @@
           <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>
         </svg>
       </div>
-      <div>
-        <div class="brand-title">colab-ctl</div>
-        <div class="brand-sub">Colab GPU 控制台</div>
-      </div>
+      <div class="brand-title">colab-ctl</div>
     </div>
 
     <span id="statePill" class="pill"><i class="dot" aria-hidden="true"></i><span id="stateText">连接中…</span></span>
@@ -919,10 +1016,15 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         <span id="tokenPillText">访问令牌</span>
       </button>
-      <span class="pill">
+      <button type="button" id="btnSync" class="pill pill-btn" title="点击立即同步">
         <i id="pollDot" class="heartbeat" aria-hidden="true"></i>
-        <time id="clock">--:--:--</time>
-      </span>
+        <span id="syncText" class="num">同步中…</span>
+      </button>
+      <span class="top-sep" aria-hidden="true"></span>
+      <button type="button" id="btnAction" class="btn-primary btn-sm" data-action="start">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        启动会话
+      </button>
     </div>
   </div>
 </header>
@@ -932,7 +1034,7 @@
   <section class="kpi-grid" aria-label="关键运行指标">
     <article class="card kpi-card">
       <div class="kpi-head">
-        <span>实例与通道</span>
+        <span>实例</span>
         <span id="kpiSession" class="mono">ctl</span>
       </div>
       <div class="kpi-val" id="kpiPreset">—</div>
@@ -944,26 +1046,26 @@
 
     <article class="card kpi-card">
       <div class="kpi-head">
-        <span>运行时长 &amp; 空闲看门狗</span>
-        <span id="kpiAutoBadge" class="chip">—</span>
+        <span>运行时长</span>
+        <span id="kpiAutoBadge" class="mono">—</span>
       </div>
       <div class="kpi-val" id="kpiUptime">—</div>
-      <progress id="idleProgress" class="watchdog" max="100" value="0" aria-label="空闲超时进度"></progress>
       <div class="kpi-sub">
-        <span id="kpiIdle">空闲 —</span>
+        <span id="kpiIdle">待机</span>
         <span id="kpiStopReason"></span>
       </div>
+      <progress id="idleProgress" class="watchdog" max="100" value="0" hidden aria-label="空闲超时进度"></progress>
     </article>
 
     <article class="card kpi-card">
       <div class="kpi-head">
-        <span>CU 余额 &amp; 费率</span>
+        <span>CU 余额</span>
         <span id="kpiAssign" class="mono">占用 0</span>
       </div>
       <div class="kpi-val" id="kpiBalance">—</div>
       <div class="kpi-sub">
-        <span id="kpiRate">费率 —</span>
-        <span id="kpiEta"></span>
+        <span id="kpiRate">0.00 CU/h</span>
+        <span id="kpiEta">未计费</span>
       </div>
     </article>
 
@@ -974,34 +1076,23 @@
       </div>
       <div class="kpi-val" id="kpiSpent">—</div>
       <div class="kpi-sub">
-        <span id="kpiHours">折合 —</span>
-        <span>不烧面板 CPU</span>
+        <span id="kpiHours">暂无运行记录</span>
+        <span id="kpiMonthLabel">本月累计</span>
       </div>
     </article>
   </section>
 
-  <!-- Control Center & Pipeline -->
-  <section class="card" aria-label="会话控制与启动管线">
-    <div class="card-head">
-      <h2 class="card-title">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-        会话控制与管线
-      </h2>
-      <div class="spec-chips" id="presetSpecs"></div>
-    </div>
-
-    <div class="control-bar">
-      <div class="btn-group">
-        <button type="button" id="btnStart" class="btn-primary">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-          启动会话
-        </button>
-        <button type="button" id="btnStop" class="btn-danger">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
-          停止会话
-        </button>
+  <!-- Pipeline Progress -->
+  <section class="card" aria-label="启动进度">
+    <div class="ctrl-head">
+      <div class="ctrl-meta">
+        <h2 class="card-title">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          启动进度
+        </h2>
+        <span id="pipelineHint" class="ctrl-status" hidden></span>
       </div>
-      <span id="pipelineHint" class="mono" style="font-size:12px;color:var(--muted)">待命</span>
+      <span id="presetSpecs" class="ctrl-spec"></span>
     </div>
 
     <div class="pipeline" id="pipeline" aria-label="启动阶段">
@@ -1112,8 +1203,8 @@
       </div>
 
       <div class="ep-note">
-        <div class="ep-note-title">客户端接入与思考强度映射说明</div>
-        <div>客户端选 OpenAI 兼容类型并填带 <code>/v1</code> 的地址（点击上方参数胶囊即可复制）。推荐填 <code>8091</code> 代理：会把 <code>none/off/false</code> 改写为真正关闭思考，<code>auto/default</code> 透传不 500，<code>minimal/medium/max</code> 自动映射为 <code>low/high/xhigh</code>；直连 <code>8090</code> 仅认 <code>low/high/xhigh</code>。</div>
+        <div class="ep-note-title">8091 代理映射</div>
+        <div>OpenAI 兼容格式（带 <code>/v1</code>）。推荐连 <code>8091</code>：<code>none/off/false</code> 真正关思考，<code>auto/default</code> 透传，<code>minimal/medium/max</code> 转 <code>low/high/xhigh</code>；直连 <code>8090</code> 仅认 <code>low/high/xhigh</code>。</div>
       </div>
     </section>
 
@@ -1123,46 +1214,12 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.1.04 0 .08.01.11.01H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           运行配置
         </h2>
-        <span class="chip">改 Key / 模型 / 思考需重启服务端</span>
+        <span class="chip">Key / 模型 / 思考需重启生效</span>
       </div>
 
       <form id="settingsForm">
         <div class="field-label" style="margin-bottom:6px"><span>GPU × 量化预设</span></div>
         <div class="preset-cards" id="presetCards"></div>
-
-        <label class="switch-row">
-          <div>
-            <div style="font-size:13px;font-weight:500">启用空闲自动停止</div>
-            <div style="font-size:11.5px;color:var(--dim)">仅在无推理请求累计达到阈值时自动 stop，防止白烧 CU</div>
-          </div>
-          <input id="fAuto" type="checkbox" switch class="toggle">
-        </label>
-
-        <div class="form-grid">
-          <div class="field">
-            <div class="field-label">
-              <label for="fIdle">空闲阈值（分钟）</label>
-              <div class="quick-chips">
-                <button type="button" class="btn-ghost btn-xs idle-chip" data-min="5">5m</button>
-                <button type="button" class="btn-ghost btn-xs idle-chip" data-min="10">10m</button>
-                <button type="button" class="btn-ghost btn-xs idle-chip" data-min="15">15m</button>
-                <button type="button" class="btn-ghost btn-xs idle-chip" data-min="30">30m</button>
-              </div>
-            </div>
-            <input id="fIdle" type="number" min="1" max="600" step="1">
-          </div>
-
-          <div class="field">
-            <div class="field-label"><label for="fThink">服务端默认思考强度</label></div>
-            <select id="fThink">
-              <option value="off">off — 强制关思考（最快）</option>
-              <option value="auto">auto — 交给客户端（配 8091）</option>
-              <option value="low">low — 轻思考</option>
-              <option value="high">high — 标准思考（默认）</option>
-              <option value="xhigh">xhigh — 最重思考</option>
-            </select>
-          </div>
-        </div>
 
         <div class="form-grid">
           <div class="field">
@@ -1175,22 +1232,65 @@
           </div>
         </div>
 
-        <div class="field">
-          <div class="field-label"><label for="fKey">模型 API Key</label></div>
-          <div class="input-group">
-            <input id="fKey" type="password" placeholder="qwen4-local-2026" autocomplete="off">
-            <button type="button" id="btnToggleFKey" class="btn-ghost btn-sm">显示</button>
+        <div class="form-grid">
+          <div class="field">
+            <div class="field-label"><label for="fThink">服务端默认思考强度</label></div>
+            <select id="fThink">
+              <option value="off">off — 强制关思考</option>
+              <option value="auto">auto — 交给客户端（配 8091）</option>
+              <option value="low">low — 轻思考</option>
+              <option value="high">high — 标准思考</option>
+              <option value="xhigh">xhigh — 最重思考</option>
+            </select>
+          </div>
+          <div class="field">
+            <div class="field-label"><label for="fKey">模型 API Key</label></div>
+            <div class="input-group">
+              <input id="fKey" type="password" placeholder="qwen4-local-2026" autocomplete="off">
+              <button type="button" id="btnToggleFKey" class="btn-ghost icon-btn" title="显示/隐藏模型 API Key" aria-label="显示或隐藏模型 API Key">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div class="field">
-          <div class="field-label">
-            <label for="fToken">面板访问令牌</label>
-            <span id="tokenStatusTag" class="chip">未启用</span>
+        <div class="toggle-box is-on" id="autoBox">
+          <div class="tb-head">
+            <label class="tb-title" for="fAuto">
+              <span>空闲自动停止</span>
+              <span id="autoStatusTag" class="tb-tag on">已开启</span>
+            </label>
+            <input id="fAuto" type="checkbox" role="switch" class="pill-switch">
           </div>
-          <div class="input-group">
-            <input id="fToken" type="password" placeholder="留空表示不启用或保持当前令牌" autocomplete="new-password">
-            <button type="button" id="btnClearToken" class="btn-danger btn-sm" hidden>清除令牌</button>
+          <div class="tb-body">
+            <div class="num-unit">
+              <input id="fIdle" type="number" min="1" max="600" step="1" aria-label="空闲阈值分钟">
+              <span>分钟无推理后停止</span>
+            </div>
+            <div class="quick-chips">
+              <button type="button" class="btn-ghost btn-xs idle-chip" data-min="5">5m</button>
+              <button type="button" class="btn-ghost btn-xs idle-chip" data-min="10">10m</button>
+              <button type="button" class="btn-ghost btn-xs idle-chip" data-min="15">15m</button>
+              <button type="button" class="btn-ghost btn-xs idle-chip" data-min="30">30m</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="toggle-box is-off" id="tokenBox">
+          <div class="tb-head">
+            <label class="tb-title" for="fTokenEnabled">
+              <span>面板访问令牌</span>
+              <span id="tokenStatusTag" class="tb-tag">已关闭</span>
+            </label>
+            <input id="fTokenEnabled" type="checkbox" role="switch" class="pill-switch">
+          </div>
+          <div class="tb-body">
+            <div class="input-group" style="width:100%">
+              <input id="fToken" type="password" placeholder="开启后可设置访问令牌" autocomplete="new-password" disabled>
+              <button type="button" id="btnToggleFToken" class="btn-ghost icon-btn" title="显示/隐藏访问令牌" aria-label="显示或隐藏访问令牌" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1241,8 +1341,8 @@
 </main>
 
 <footer>
-  <span>colab-ctl · 局域网 Colab GPU 控制台（容器自身不占 GPU、不烧 CU）</span>
-  <span class="mono">8099 面板 · 8091 代理 · 8090 隧道直连</span>
+  <span>colab-ctl</span>
+  <span class="mono">8099 面板 · 8091 代理 · 8090 直连</span>
 </footer>
 
 <!-- Stop Confirmation Dialog -->
@@ -1295,11 +1395,21 @@
   let formInited = false;
   let formDirty = false;
   let epKeyVisible = false;
-  let clearTokenPending = false;
   let pollTimer = null;
-  let tickCount = 0;
   let polling = false;
+  let lastAuxAt = 0;
+  let lastUsageAt = 0;
   let authModalPrompted = false;
+
+  const PLAY_ICO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+  const STOP_ICO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>';
+
+  function pollIntervalMs() {
+    const s = lastState && lastState.state;
+    if (s === 'starting' || s === 'stopping') return 2000;
+    if (s === 'running') return 3000;
+    return 8000;
+  }
 
   const STATE_LABELS = {
     stopped: '已停止',
@@ -1563,9 +1673,17 @@
     fill.style.width = pct + '%';
     fill.className = fillCls;
 
-    $('pipelineHint').textContent = state === 'running' && st.health
-      ? '全部就绪 · 可直接发起推理'
-      : (step || (state === 'stopped' ? '待命 · 不消耗 CU' : state));
+    const hintEl = $('pipelineHint');
+    if (state === 'running' && st.health) {
+      hintEl.textContent = '已就绪';
+      hintEl.hidden = false;
+    } else if (step) {
+      hintEl.textContent = step;
+      hintEl.hidden = false;
+    } else {
+      hintEl.textContent = '';
+      hintEl.hidden = true;
+    }
   }
 
   function renderPresetUI(st) {
@@ -1574,15 +1692,12 @@
     const curKey = (st.settings && st.settings.preset) || 'l4-q2';
     const curMeta = meta[curKey] || {};
 
-    // Spec chips in Control Card
-    const chips = [];
-    if (curMeta.gpu) chips.push(`GPU ${curMeta.gpu}`);
-    if (curMeta.quant) chips.push(curMeta.quant);
-    if (curMeta.ctx) chips.push(`ctx ${Math.round(curMeta.ctx / 1024)}K`);
-    if (curMeta.np) chips.push(`np ${curMeta.np}`);
-    if (curMeta.vram_hint) chips.push(`显存 ${curMeta.vram_hint}`);
-    if (curMeta.speed_hint) chips.push(curMeta.speed_hint);
-    $('presetSpecs').innerHTML = chips.map(c => `<span class="chip">${escapeHtml(c)}</span>`).join('');
+    // Compact single-line spec summary in Control Card
+    if (curMeta.gpu) {
+      $('presetSpecs').textContent = `${curMeta.gpu} · 显存 ${curMeta.vram_hint || '-'} · ${Math.round((curMeta.ctx || 65536) / 1024)}K · ${curMeta.speed_hint || ''}`;
+    } else {
+      $('presetSpecs').textContent = presets[curKey] || curKey;
+    }
 
     if (formInited) return;
     const box = $('presetCards');
@@ -1654,35 +1769,53 @@
     // KPI 2: Uptime & Watchdog
     $('kpiUptime').textContent = st.state === 'running' ? fmtDur(st.uptime) : '—';
     const autoOn = st.settings ? !!st.settings.auto_stop : true;
-    $('kpiAutoBadge').textContent = autoOn ? '自动停: 开' : '自动停: 关';
     const limit = st.idle_limit || 900;
+    const limitMin = Math.round(limit / 60);
+    $('kpiAutoBadge').textContent = autoOn ? `自动停 ${limitMin}m` : '自动停 关';
     const idleSec = st.idle_seconds || 0;
     const prog = $('idleProgress');
     if (st.state === 'running') {
       const pct = Math.min(100, Math.round((idleSec / limit) * 100));
       prog.value = pct;
+      prog.hidden = false;
       prog.className = 'watchdog ' + (pct >= 85 ? 'danger' : (pct >= 55 ? 'warn' : ''));
-      $('kpiIdle').textContent = `空闲 ${fmtDur(idleSec)} / ${fmtDur(limit)}`;
+      $('kpiIdle').textContent = `空闲 ${fmtDur(idleSec)} / ${limitMin}m`;
     } else {
       prog.value = 0;
+      prog.hidden = true;
       prog.className = 'watchdog';
-      $('kpiIdle').textContent = `阈值 ${fmtDur(limit)}`;
+      $('kpiIdle').textContent = st.stop_reason ? `上次: ${st.stop_reason}` : '待机';
     }
-    $('kpiStopReason').textContent = st.stop_reason ? `上次停止: ${st.stop_reason}` : '';
+    $('kpiStopReason').textContent = (st.state === 'running' && st.stop_reason) ? `上次: ${st.stop_reason}` : '';
 
     // KPI 3: Balance & Rate
     $('kpiBalance').textContent = st.balance != null ? `${st.balance.toFixed(2)} CU` : '—';
     $('kpiAssign').textContent = `占用 ${st.active_assignments ?? 0}`;
-    $('kpiRate').textContent = st.rate != null ? `${st.rate.toFixed(2)} CU/h` : '费率 —';
+    $('kpiRate').textContent = st.rate != null ? `${st.rate.toFixed(2)} CU/h` : '—';
     if (st.balance != null && st.rate != null && st.rate > 0.05) {
       $('kpiEta').textContent = `约可用 ${(st.balance / st.rate).toFixed(1)} h`;
     } else {
-      $('kpiEta').textContent = st.state === 'stopped' ? '当前不计费' : '';
+      $('kpiEta').textContent = st.state === 'stopped' ? '未计费' : '';
     }
 
-    // Buttons
-    $('btnStart').disabled = !(st.state === 'stopped' || st.state === 'error');
-    $('btnStop').disabled = (st.state === 'stopped' || st.state === 'stopping');
+    // Topbar contextual action button
+    const act = $('btnAction');
+    if (st.state === 'stopped' || st.state === 'error') {
+      act.className = 'btn-primary btn-sm';
+      act.disabled = false;
+      act.dataset.action = 'start';
+      act.innerHTML = `${PLAY_ICO} 启动会话`;
+    } else if (st.state === 'stopping') {
+      act.className = 'btn-danger btn-sm';
+      act.disabled = true;
+      act.dataset.action = 'none';
+      act.textContent = '停止中…';
+    } else {
+      act.className = 'btn-danger btn-sm';
+      act.disabled = false;
+      act.dataset.action = 'stop';
+      act.innerHTML = `${STOP_ICO} 停止会话`;
+    }
 
     // Pipeline, errors & boot tail
     updatePipeline(st);
@@ -1724,8 +1857,6 @@
     // Token pill
     const hasTok = !!(st.settings && st.settings.has_api_token);
     $('tokenPillText').textContent = hasTok ? (getToken() ? '令牌已解锁' : '已设令牌') : '无令牌';
-    $('tokenStatusTag').textContent = hasTok ? '已启用' : '未启用';
-    $('btnClearToken').hidden = !hasTok;
 
     renderPresetUI(st);
 
@@ -1737,13 +1868,18 @@
       $('fAlias').value = st.settings.model_alias || 'qwen4-abl';
       $('fSession').value = st.settings.session_name || 'ctl';
       $('fKey').value = ep.api_key || '';
+      $('fTokenEnabled').checked = hasTok;
       $('fToken').value = '';
-      clearTokenPending = false;
+      syncToggleUI();
       setDirty(false);
     }
 
-    $('clock').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    const ivSec = Math.round(pollIntervalMs() / 1000);
+    const tsStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    $('syncText').textContent = `已同步 · ${ivSec}s`;
+    $('btnSync').title = `上次同步 ${tsStr} · 点击立即刷新`;
     const dot = $('pollDot');
+    dot.style.background = '';
     dot.classList.add('beat');
     setTimeout(() => dot.classList.remove('beat'), 260);
   }
@@ -1752,9 +1888,9 @@
     lastUsage = u;
     $('kpiSpent').textContent = u.month_spent != null ? `${u.month_spent.toFixed(2)} CU` : '—';
     $('kpiRefRate').textContent = u.ref_rate != null ? `均率 ${u.ref_rate.toFixed(2)} CU/h` : '—';
-    $('kpiHours').textContent = u.month_hours != null
-      ? `折合 ${u.month_hours.toFixed(1)} h`
-      : '本月暂无扣减';
+    const rt = u.month_runtime_seconds || 0;
+    $('kpiHours').textContent = rt > 0 ? `实际运行 ${fmtDur(rt)}` : '暂无运行记录';
+    $('kpiMonthLabel').textContent = `${new Date().getMonth() + 1} 月累计`;
     drawChart(u.samples || []);
   }
 
@@ -2122,42 +2258,77 @@
     }
   };
 
-  // Dirty form tracking
+  // Dirty form & toggle card tracking
   function setDirty(v) {
     formDirty = v;
     $('dirtyHint').hidden = !v;
   }
   function markDirty() { setDirty(true); }
 
-  ['fIdle', 'fAuto', 'fThink', 'fAlias', 'fSession', 'fKey', 'fToken'].forEach(id => {
+  function syncToggleUI() {
+    const autoOn = $('fAuto').checked;
+    $('autoBox').classList.toggle('is-on', autoOn);
+    $('autoBox').classList.toggle('is-off', !autoOn);
+    $('autoStatusTag').textContent = autoOn ? '已开启' : '已关闭';
+    $('autoStatusTag').classList.toggle('on', autoOn);
+    $('fIdle').disabled = !autoOn;
+    document.querySelectorAll('.idle-chip').forEach(b => { b.disabled = !autoOn; });
+
+    const tokOn = $('fTokenEnabled').checked;
+    const hasRemoteTok = !!(lastState && lastState.settings && lastState.settings.has_api_token);
+    $('tokenBox').classList.toggle('is-on', tokOn);
+    $('tokenBox').classList.toggle('is-off', !tokOn);
+    $('tokenStatusTag').textContent = tokOn ? '已开启' : '已关闭';
+    $('tokenStatusTag').classList.toggle('on', tokOn);
+    $('fToken').disabled = !tokOn;
+    $('btnToggleFToken').disabled = !tokOn;
+    if (!tokOn) {
+      $('fToken').placeholder = '开启后可设置访问令牌';
+    } else if (hasRemoteTok) {
+      $('fToken').placeholder = '已设置，留空保持不变';
+    } else {
+      $('fToken').placeholder = '输入要启用的访问令牌';
+    }
+  }
+
+  ['fIdle', 'fAuto', 'fThink', 'fAlias', 'fSession', 'fKey', 'fTokenEnabled', 'fToken'].forEach(id => {
     $(id).addEventListener('input', markDirty);
     $(id).addEventListener('change', markDirty);
+  });
+  $('fAuto').addEventListener('change', syncToggleUI);
+  $('fTokenEnabled').addEventListener('change', () => {
+    syncToggleUI();
+    if ($('fTokenEnabled').checked && !$('fToken').value) {
+      $('fToken').focus();
+    }
   });
 
   document.querySelectorAll('.idle-chip').forEach(btn => {
     btn.onclick = () => {
+      if (btn.disabled) return;
       $('fIdle').value = btn.dataset.min;
       markDirty();
     };
   });
 
-  $('btnClearToken').onclick = () => {
-    clearTokenPending = !clearTokenPending;
-    $('btnClearToken').textContent = clearTokenPending ? '取消清除' : '清除令牌';
-    $('fToken').disabled = clearTokenPending;
-    if (clearTokenPending) $('fToken').value = '';
-    markDirty();
-  };
+  const EYE_OPEN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
   $('btnToggleFKey').onclick = () => {
     const inp = $('fKey');
     const show = inp.type === 'password';
     inp.type = show ? 'text' : 'password';
-    $('btnToggleFKey').textContent = show ? '隐藏' : '显示';
+    $('btnToggleFKey').innerHTML = show ? EYE_OFF : EYE_OPEN;
+    $('btnToggleFKey').title = show ? '隐藏模型 API Key' : '显示模型 API Key';
   };
 
-  const EYE_OPEN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
-  const EYE_OFF = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  $('btnToggleFToken').onclick = () => {
+    const inp = $('fToken');
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    $('btnToggleFToken').innerHTML = show ? EYE_OFF : EYE_OPEN;
+    $('btnToggleFToken').title = show ? '隐藏访问令牌' : '显示访问令牌';
+  };
 
   $('btnToggleEpKey').onclick = () => {
     epKeyVisible = !epKeyVisible;
@@ -2228,18 +2399,24 @@
     try { await copyText(err); showToast('已复制错误信息', 'info'); } catch {}
   };
 
-  $('btnStart').onclick = async () => {
-    try {
-      await api('/api/start', { method: 'POST' });
-      showToast('正在启动 Colab 会话…', 'info');
-    } catch (e) {
-      showToast(e.message, 'err', 5000);
+  $('btnAction').onclick = async () => {
+    const mode = $('btnAction').dataset.action;
+    if (mode === 'start') {
+      try {
+        await api('/api/start', { method: 'POST' });
+        showToast('正在启动 Colab 会话…', 'info');
+      } catch (e) {
+        showToast(e.message, 'err', 5000);
+      }
+      refreshState();
+    } else if (mode === 'stop') {
+      $('dlgStop').showModal();
     }
-    refreshState();
   };
 
-  $('btnStop').onclick = () => {
-    $('dlgStop').showModal();
+  $('btnSync').onclick = async () => {
+    $('syncText').textContent = '同步中…';
+    await refreshAll();
   };
 
   $('settingsForm').onsubmit = async e => {
@@ -2254,21 +2431,28 @@
       session_name: $('fSession').value.trim(),
       llama_api_key: $('fKey').value.trim(),
     };
+    const tokOn = $('fTokenEnabled').checked;
+    const hasRemoteTok = !!(lastState && lastState.settings && lastState.settings.has_api_token);
     const newTok = $('fToken').value;
-    if (clearTokenPending) {
+    if (!tokOn) {
       body.clear_api_token = true;
     } else if (newTok) {
       body.api_token = newTok;
+    } else if (!hasRemoteTok) {
+      showToast('请先输入要启用的访问令牌', 'warn');
+      $('fToken').focus();
+      return;
     }
 
     try {
-      await api('/api/settings', { method: 'POST', body: JSON.stringify(body) });
-      if (clearTokenPending) setToken('');
+      const updated = await api('/api/settings', { method: 'POST', body: JSON.stringify(body) });
+      if (!tokOn) setToken('');
       else if (newTok) setToken(newTok);
-      clearTokenPending = false;
-      $('fToken').disabled = false;
+      if (lastState && lastState.settings) {
+        lastState.settings.has_api_token = !!updated.has_api_token;
+      }
       $('fToken').value = '';
-      $('btnClearToken').textContent = '清除令牌';
+      syncToggleUI();
       setDirty(false);
       $('savedHint').textContent = `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
       showToast('设置已保存', 'ok');
@@ -2304,11 +2488,14 @@
       document.querySelectorAll('.seg button[data-hours]').forEach(x => x.classList.remove('on'));
       b.classList.add('on');
       usageHours = parseInt(b.dataset.hours, 10) || 168;
-      refreshUsage();
+      if (lastUsage && Array.isArray(lastUsage.samples)) {
+        drawChart(lastUsage.samples);
+      }
+      refreshUsage(true);
     };
   });
 
-  // Data loaders + non-reentrant polling loop
+  // Data loaders + adaptive non-reentrant polling loop
   async function refreshState() {
     try {
       const st = await api('/api/state');
@@ -2318,6 +2505,8 @@
       $('stateText').textContent = '连接失败';
       $('stepPill').textContent = String(e.message || e).slice(0, 80);
       $('stepPill').hidden = false;
+      $('syncText').textContent = '连接断开';
+      $('pollDot').style.background = 'var(--err)';
     }
   }
 
@@ -2325,8 +2514,15 @@
     try { renderProxy(await api('/api/proxy')); } catch {}
   }
 
-  async function refreshUsage() {
-    try { renderUsage(await api(`/api/usage?hours=${usageHours}`)); } catch {}
+  async function refreshUsage(notifyOnError = false) {
+    try {
+      renderUsage(await api(`/api/usage?hours=${usageHours}`));
+      lastUsageAt = Date.now();
+    } catch (e) {
+      if (notifyOnError) {
+        showToast('刷新趋势失败: ' + (e.message || e), 'err', 4000);
+      }
+    }
   }
 
   async function refreshLogs() {
@@ -2341,22 +2537,33 @@
   }
 
   async function refreshAll() {
-    await Promise.all([refreshState(), refreshProxy(), refreshUsage(), refreshLogs()]);
+    await Promise.all([refreshState(), refreshProxy(), refreshUsage(false), refreshLogs()]);
+    lastAuxAt = Date.now();
+  }
+
+  function scheduleNext() {
+    clearTimeout(pollTimer);
+    if (!document.hidden) {
+      pollTimer = setTimeout(pollLoop, pollIntervalMs());
+    }
   }
 
   async function pollLoop() {
     if (document.hidden || polling) return;
     polling = true;
     try {
-      tickCount += 1;
       await refreshState();
-      if (tickCount % 3 === 0) await Promise.all([refreshProxy(), refreshLogs()]);
-      if (tickCount % 15 === 0) await refreshUsage();
+      const t = Date.now();
+      if (t - lastAuxAt >= 6000) {
+        lastAuxAt = t;
+        await Promise.all([refreshProxy(), refreshLogs()]);
+      }
+      if (t - lastUsageAt >= 30000) {
+        await refreshUsage(false);
+      }
     } finally {
       polling = false;
-      if (!document.hidden) {
-        pollTimer = setTimeout(pollLoop, 2000);
-      }
+      scheduleNext();
     }
   }
 
@@ -2366,15 +2573,11 @@
       pollTimer = null;
     } else {
       clearTimeout(pollTimer);
-      refreshAll().then(() => {
-        if (!document.hidden) pollTimer = setTimeout(pollLoop, 2000);
-      });
+      refreshAll().then(scheduleNext);
     }
   });
 
-  refreshAll().then(() => {
-    if (!document.hidden) pollTimer = setTimeout(pollLoop, 2000);
-  });
+  refreshAll().then(scheduleNext);
 })();
 </script>
 </body>

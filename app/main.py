@@ -1076,7 +1076,21 @@ def api_usage(request: Request, hours: int = 168) -> dict:
                       (month_start,)).fetchone()
     avg = c.execute("SELECT AVG(rate) FROM samples WHERE ts >= ? AND rate IS NOT NULL AND rate > 0.05",
                     (month_start,)).fetchone()
+    month_rows = c.execute("SELECT ts, rate, state FROM samples WHERE ts >= ? ORDER BY ts",
+                           (month_start,)).fetchall()
     c.close()
+
+    runtime_sec = 0.0
+    for i in range(1, len(month_rows)):
+        p_ts, p_rate, p_state = month_rows[i - 1]
+        c_ts = month_rows[i][0]
+        if p_state in ("running", "starting") or (p_rate is not None and p_rate > 0.05):
+            runtime_sec += min(max(0.0, c_ts - p_ts), 600.0)
+    if month_rows:
+        l_ts, l_rate, l_state = month_rows[-1]
+        if l_state in ("running", "starting") or (l_rate is not None and l_rate > 0.05):
+            runtime_sec += min(max(0.0, now() - l_ts), 600.0)
+
     cur_balance = get_state_snapshot().get("balance")
     spent = None
     if first and cur_balance is not None:
@@ -1085,7 +1099,8 @@ def api_usage(request: Request, hours: int = 168) -> dict:
     return {"samples": [{"ts": r[0], "balance": r[1], "rate": r[2], "state": r[3]} for r in rows],
             "month_spent": spent,
             "ref_rate": round(ref_rate, 2),
-            "month_hours": round(spent / ref_rate, 2) if spent and spent > 0 else None}
+            "month_hours": round(spent / ref_rate, 2) if spent and spent > 0 else None,
+            "month_runtime_seconds": int(round(runtime_sec))}
 
 
 @app.get("/", response_class=HTMLResponse)
