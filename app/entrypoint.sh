@@ -1,5 +1,5 @@
-#!/bin/sh
-set -e
+#!/bin/bash
+set -euo pipefail
 
 export HOME=/data/home
 export XDG_CONFIG_HOME=/data/config
@@ -30,6 +30,35 @@ if [ -f /secrets/keyring_pass.cfg ] && ! cmp -s /secrets/keyring_pass.cfg \
 fi
 
 echo "[entrypoint] colab: $(command -v colab || echo missing)  data: /data"
+
+PROXY_PID=""
+MAIN_PID=""
+
+cleanup() {
+  local sig="${1:-TERM}"
+  for pid in "$PROXY_PID" "$MAIN_PID"; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill -s "$sig" "$pid" 2>/dev/null || true
+    fi
+  done
+  wait 2>/dev/null || true
+}
+
+trap 'cleanup TERM; exit 143' TERM
+trap 'cleanup INT; exit 130' INT
+
 # 8091 = 思考强度改写代理（客户端 → 代理 → 127.0.0.1:8090 的隧道）
 uvicorn proxy:app --host 0.0.0.0 --port 8091 --app-dir /app --log-level warning &
-exec uvicorn main:app --host 0.0.0.0 --port 8099 --app-dir /app
+PROXY_PID=$!
+
+uvicorn main:app --host 0.0.0.0 --port 8099 --app-dir /app &
+MAIN_PID=$!
+
+# 任一核心进程异常退出即终止另一进程并让容器管理器重启
+set +e
+wait -n "$PROXY_PID" "$MAIN_PID"
+rc=$?
+set -e
+echo "[entrypoint] child exited with rc=$rc, shutting down" >&2
+cleanup TERM
+exit "${rc:-1}"

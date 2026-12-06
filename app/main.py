@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -14,12 +15,14 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 # ---------------------------------------------------------------- paths
@@ -33,6 +36,9 @@ for _d in (DATA, LOGS, TMP, HOME, DATA / "config"):
 
 SETTINGS_PATH = DATA / "settings.json"
 DB_PATH = DATA / "usage.db"
+PROXY_URL = os.environ.get("PROXY_URL", "http://127.0.0.1:8091").rstrip("/")
+LOG_MAX_BYTES = 2 * 1024 * 1024
+SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 DEFAULTS = {
     "preset": "l4-q2",
@@ -54,6 +60,9 @@ PRESETS = {
         "ctx": 65536,
         "np": 1,
         "ple_cpu": True,
+        "size_gb": 26,
+        "vram_hint": "~16 GB",
+        "speed_hint": "~45 tok/s",
         "shards": [
             ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00001-of-00002.gguf", 16161538144),
             ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00002-of-00002.gguf", 11520258240),
@@ -66,6 +75,9 @@ PRESETS = {
         "ctx": 65536,
         "np": 2,
         "ple_cpu": False,
+        "size_gb": 62,
+        "vram_hint": "~39 GB",
+        "speed_hint": "~125 tok/s",
         "shards": [
             ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00001-of-00002.gguf", 40530169952),
             ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00002-of-00002.gguf", 21760487616),
@@ -79,6 +91,8 @@ LLAMA_REL = "https://github.com/ggml-org/llama.cpp/releases/download/b12977"
 # ---------------------------------------------------------------- state
 
 LOCK = threading.RLock()
+LOG_LOCK = threading.Lock()
+CLI_LOCK = threading.Lock()
 
 STATE: dict = {
     "state": "stopped",       # stopped | starting | running | stopping | error
@@ -99,9 +113,9 @@ STATE: dict = {
 TUNNEL_PROC: subprocess.Popen | None = None
 BOOT_PROC: subprocess.Popen | None = None
 BOOT_RETRY: dict = {"done": False, "n": 0}
+BOOT_LOG_OFFSET: int = 0
 TUNNEL_RETRY: dict = {"next": 0.0, "delay": 20}
 TUNNEL_FAILS: dict = {"n": 0}
-CLI_LOCK = threading.Lock()
 
 
 def now() -> float:
@@ -112,7 +126,9 @@ def load_settings() -> dict:
     s = dict(DEFAULTS)
     if SETTINGS_PATH.exists():
         try:
-            s.update(json.loads(SETTINGS_PATH.read_text("utf-8")))
+            raw = json.loads(SETTINGS_PATH.read_text("utf-8"))
+            if isinstance(raw, dict):
+                s.update(raw)
         except Exception:
             pass
     return s
@@ -127,15 +143,47 @@ def save_settings(patch: dict) -> dict:
     return s
 
 
+def get_state_snapshot() -> dict:
+    with LOCK:
+        return dict(STATE)
+
+
 def set_state(**kw) -> None:
     with LOCK:
         STATE.update(kw)
 
 
+def _rotate_if_needed(path: Path, max_bytes: int = LOG_MAX_BYTES) -> None:
+    if path.exists() and path.stat().st_size >= max_bytes:
+        os.replace(path, path.with_name(path.name + ".1"))
+
+
 def log_to(name: str, msg: str) -> None:
     line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {msg}\n"
-    with open(LOGS / f"{name}.log", "a", encoding="utf-8") as f:
-        f.write(line)
+    path = LOGS / f"{name}.log"
+    with LOG_LOCK:
+        _rotate_if_needed(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+
+
+def _read_tail_lines(path: Path, max_lines: int, max_bytes: int = 262144) -> list[str]:
+    if not path.exists():
+        return []
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        start = max(0, size - max_bytes)
+        f.seek(start)
+        raw = f.read()
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
+    return lines[-max_lines:]
+
+
+def _session_in_status(session: str, out: str) -> bool:
+    return bool(re.search(rf"(?<![\w-]){re.escape(session)}(?![\w-])", out))
 
 
 # ---------------------------------------------------------------- colab cli
@@ -191,16 +239,20 @@ def parse_usage() -> dict:
 # ---------------------------------------------------------------- tunnel
 
 def tunnel_alive() -> bool:
-    p = TUNNEL_PROC
+    with LOCK:
+        p = TUNNEL_PROC
     return bool(p and p.poll() is None)
 
 
 def start_tunnel(session: str, port: int) -> bool:
     global TUNNEL_PROC
+    if not SESSION_RE.match(session):
+        log_to("panel", f"tunnel skipped: invalid session name {session!r}")
+        return False
     # 关键防护：colab ssh -s NAME 在会话不存在时会「顺手建一个 CPU 会话」，
     # 那样会白烧 CU。所以先确认会话真的在，再起隧道。
     rc, out = run_cli(["status"], 90)
-    if session not in out:
+    if not _session_in_status(session, out):
         log_to("panel", f"tunnel skipped: session '{session}' not active")
         return False
     kill_tunnel()
@@ -219,23 +271,29 @@ def start_tunnel(session: str, port: int) -> bool:
         "-o", "LogLevel=ERROR",
         "root@colab-runtime",
     ]
-    logf = open(LOGS / "tunnel.log", "ab", buffering=0)
-    logf.write(f"\n=== {datetime.now().isoformat(timespec='seconds')} start tunnel {session}\n".encode())
+    tlog = LOGS / "tunnel.log"
+    with LOG_LOCK:
+        _rotate_if_needed(tlog)
     try:
-        TUNNEL_PROC = subprocess.Popen(cmd, env=cli_env(), stdout=logf,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+        with open(tlog, "ab", buffering=0) as logf:
+            logf.write(f"\n=== {datetime.now().isoformat(timespec='seconds')} start tunnel {session}\n".encode())
+            proc = subprocess.Popen(cmd, env=cli_env(), stdout=logf,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        with LOCK:
+            TUNNEL_PROC = proc
     except Exception as e:  # pragma: no cover
         log_to("panel", f"tunnel spawn failed: {e}")
         return False
     time.sleep(3)
     ok = tunnel_alive()
-    log_to("panel", f"tunnel started ok={ok} pid={TUNNEL_PROC.pid}")
+    log_to("panel", f"tunnel started ok={ok} pid={proc.pid}")
     return ok
 
 
 def kill_tunnel() -> None:
     global TUNNEL_PROC
-    p, TUNNEL_PROC = TUNNEL_PROC, None
+    with LOCK:
+        p, TUNNEL_PROC = TUNNEL_PROC, None
     if not p or p.poll() is not None:
         return
     try:
@@ -256,7 +314,7 @@ def kill_tunnel() -> None:
 
 def bootstrap_src(preset: dict, s: dict) -> str:
     shards = ", ".join(f'({name!r}, {size})' for name, size in preset["shards"])
-    return f'''import os, subprocess, time, urllib.request
+    return f'''import os, subprocess, sys, time, urllib.request
 QUANT = {preset["quant"]!r}
 CTX = {preset["ctx"]}
 NP = {preset["np"]}
@@ -292,9 +350,9 @@ def dl(url, out, size=None):
     if os.path.exists(out) and (size is None or os.path.getsize(out) == size):
         say("skip", os.path.basename(out)); return True
     say("download", os.path.basename(out))
-    sh('curl -L --fail -sS -o "%s" "%s"' % (out, url))
+    sh('curl -L --fail --retry 3 --retry-delay 5 -sS -o "%s" "%s"' % (out, url))
     got = os.path.getsize(out) if os.path.exists(out) else 0
-    ok = (size is None) or (got == size)
+    ok = (got > 0) if size is None else (got == size)
     say("size", got, "expected", size, "ok", ok)
     return ok
 
@@ -303,8 +361,10 @@ os.makedirs(MODELS, exist_ok=True)
 
 if not os.path.exists(LLDIR + "/llama-server"):
     say("fetch llama.cpp runtime")
-    dl(REL + "/llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz", LL + "/llama.tgz")
-    dl(REL + "/cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz", LL + "/cudart.tgz")
+    if not dl(REL + "/llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz", LL + "/llama.tgz"):
+        say("ERROR: download failed: llama.tgz"); sys.exit(1)
+    if not dl(REL + "/cudart-llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz", LL + "/cudart.tgz"):
+        say("ERROR: download failed: cudart.tgz"); sys.exit(1)
     sh('tar -xzf "%s/llama.tgz" -C "%s"' % (LL, LL))
     sh('tar -xzf "%s/cudart.tgz" -C "%s"' % (LL, LL))
     sh('chmod +x "%s"/llama-server' % LLDIR)
@@ -326,7 +386,9 @@ if "CUDA0" not in dev.stdout:
     say("ERROR: llama.cpp 看不到 CUDA 设备（会退化成 CPU，解码只有 ~7 t/s）")
 
 for name, size in SHARDS:
-    dl(HF + "/" + QUANT + "/" + name, MODELS + "/" + name, size)
+    if not dl(HF + "/" + QUANT + "/" + name, MODELS + "/" + name, size):
+        say("ERROR: download failed:", name)
+        sys.exit(1)
 
 sh("pkill -f llama-server")
 time.sleep(2)
@@ -346,6 +408,7 @@ env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LLDIR + ":/usr/lib64-nvidia"
 lf = open("/content/server.log", "w")
 subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+lf.close()
 
 ok = False
 for i in range(240):
@@ -369,50 +432,78 @@ else:
 
 
 def start_bootstrap(session: str, preset_key: str, s: dict) -> None:
-    global BOOT_PROC
+    global BOOT_PROC, BOOT_LOG_OFFSET
     kill_bootstrap()
     src = bootstrap_src(PRESETS[preset_key], s)
     path = TMP / f"bootstrap_{preset_key}.py"
     path.write_text(src, "utf-8")
-    logf = open(LOGS / "bootstrap.log", "ab", buffering=0)
-    logf.write(f"\n=== {datetime.now().isoformat(timespec='seconds')} bootstrap {preset_key} session={session}\n".encode())
-    BOOT_PROC = subprocess.Popen(
-        ["colab", "exec", "-f", str(path), "--timeout", "0"],
-        env=cli_env(), stdout=logf, stderr=subprocess.STDOUT, start_new_session=True,
-    )
-    log_to("panel", f"bootstrap spawned pid={BOOT_PROC.pid}")
+    blog = LOGS / "bootstrap.log"
+    with LOG_LOCK:
+        _rotate_if_needed(blog)
+        offset = blog.stat().st_size if blog.exists() else 0
+        with open(blog, "ab", buffering=0) as logf:
+            logf.write(
+                f"\n=== {datetime.now().isoformat(timespec='seconds')} bootstrap {preset_key} session={session}\n".encode()
+            )
+            proc = subprocess.Popen(
+                ["colab", "exec", "-s", session, "-f", str(path), "--timeout", "0"],
+                env=cli_env(), stdout=logf, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+    with LOCK:
+        BOOT_PROC = proc
+        BOOT_LOG_OFFSET = offset
+    log_to("panel", f"bootstrap spawned pid={proc.pid} session={session}")
 
 
 def kill_bootstrap() -> None:
     global BOOT_PROC
-    p, BOOT_PROC = BOOT_PROC, None
-    if p and p.poll() is None:
+    with LOCK:
+        p, BOOT_PROC = BOOT_PROC, None
+    if p and p.poll() is not None:
+        return
+    if p:
         try:
             os.killpg(os.getpgid(p.pid), signal.SIGTERM)
         except Exception:
-            pass
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+
+def _read_current_boot_text() -> str:
+    f = LOGS / "bootstrap.log"
+    if not f.exists():
+        return ""
+    with LOCK:
+        offset = BOOT_LOG_OFFSET
+    try:
+        size = f.stat().st_size
+        start = offset if size >= offset else 0
+        with open(f, "rb") as fh:
+            fh.seek(start)
+            return fh.read().decode("utf-8", errors="replace")
+    except Exception:
+        return ""
 
 
 def boot_died_kernel() -> bool:
     """引导进程退出且日志显示是内核连接丢失（不是普通报错）→ 值得重跑一次。"""
-    p = BOOT_PROC
+    with LOCK:
+        p = BOOT_PROC
     if p is None or p.poll() is None:
         return False
-    f = LOGS / "bootstrap.log"
-    if not f.exists():
-        return False
-    try:
-        tail = f.read_text("utf-8", errors="replace")[-6000:]
-    except Exception:
+    tail = _read_current_boot_text()[-6000:]
+    if not tail:
         return False
     return ("Connection was lost" in tail) or ("Kernel died" in tail)
 
 
 def boot_tail(n: int = 6) -> str:
-    f = LOGS / "bootstrap.log"
-    if not f.exists():
+    text = _read_current_boot_text()
+    if not text:
         return ""
-    lines = f.read_text("utf-8", errors="replace").splitlines()
+    lines = text.splitlines()
     keep = [x for x in lines[-80:] if x.startswith("[boot]") or x.startswith("===")]
     return " | ".join(keep[-n:])
 
@@ -456,10 +547,11 @@ def record_usage() -> None:
         if u["rate"] is not None:
             STATE["rate"] = u["rate"]
         STATE["active_assignments"] = u["assignments"]
+        st_name = STATE["state"]
     try:
         c = db()
         c.execute("INSERT INTO samples VALUES (?,?,?,?)",
-                  (now(), u["balance"], u["rate"], STATE["state"]))
+                  (now(), u["balance"], u["rate"], st_name))
         c.commit()
         c.close()
     except Exception as e:
@@ -504,13 +596,17 @@ def sync_pubkey(session: str) -> None:
 
 def do_start() -> None:
     s = load_settings()
-    key = s["preset"]
+    key = s["preset"] if s["preset"] in PRESETS else DEFAULTS["preset"]
     preset = PRESETS[key]
     session = s["session_name"]
     try:
         set_state(state="starting", step="创建 Colab 会话", error="", session=session,
                   preset=key, since=now(), stop_reason="", health=False,
-                  last_activity=now())
+                  last_activity=now(), boot_tail="")
+        with LOCK:
+            BOOT_RETRY.update(done=False, n=0)
+            TUNNEL_RETRY.update(next=0.0, delay=20)
+            TUNNEL_FAILS["n"] = 0
         log_to("panel", f"start preset={key} gpu={preset['gpu']} session={session}")
 
         rc, out = run_cli(["new", "-s", session, "--gpu", preset["gpu"]], 600)
@@ -540,7 +636,6 @@ def do_start() -> None:
                 raise RuntimeError("隧道建立失败（可查看 tunnel.log）")
 
         set_state(step="远程下载运行时与模型（首次约 5–10 分钟）")
-        BOOT_RETRY.update(done=False, n=0)
         start_bootstrap(session, key, s)
 
         set_state(state="running", step="等待模型就绪", health=False, last_activity=now())
@@ -552,8 +647,9 @@ def do_start() -> None:
 
 def do_stop(reason: str = "manual") -> None:
     s = load_settings()
-    session = STATE.get("session") or s["session_name"]
-    set_state(state="stopping", step="关闭隧道", stop_reason=reason)
+    with LOCK:
+        session = STATE.get("session") or s["session_name"]
+        STATE.update(state="stopping", step="关闭隧道", stop_reason=reason)
     log_to("panel", f"stop reason={reason} session={session}")
     kill_bootstrap()
     kill_tunnel()
@@ -565,52 +661,86 @@ def do_stop(reason: str = "manual") -> None:
 
 
 def tick() -> None:
-    st = STATE["state"]
+    snap = get_state_snapshot()
+    if snap["state"] != "running":
+        return
     s = load_settings()
-    if st == "running":
-        port = s["port"]
-        health = probe_health(port)
+    port = s["port"]
+    session = snap.get("session") or s["session_name"]
+    preset_key = snap.get("preset") or s["preset"]
+    if preset_key not in PRESETS:
+        preset_key = DEFAULTS["preset"]
+
+    health = probe_health(port)
+    active = probe_activity(port, s["llama_api_key"]) if health else False
+    tail_str = "" if health else boot_tail()
+
+    should_idle_stop = False
+    should_retry_boot = False
+    with LOCK:
+        if STATE["state"] != "running":
+            return
         STATE["health"] = health
         if health:
-            if probe_activity(port, s["llama_api_key"]):
+            if active:
                 STATE["last_activity"] = now()
             idle = now() - STATE["last_activity"]
             if s["auto_stop"] and idle > s["idle_minutes"] * 60:
-                log_to("panel", f"idle {int(idle)}s > {s['idle_minutes']}min, auto stop")
-                do_stop(reason="idle")
+                should_idle_stop = True
+                idle_sec = int(idle)
+        else:
+            if tail_str:
+                STATE["boot_tail"] = tail_str
+            if not BOOT_RETRY["done"] and boot_died_kernel():
+                BOOT_RETRY.update(done=True, n=BOOT_RETRY["n"] + 1)
+                should_retry_boot = True
+
+    if should_idle_stop:
+        log_to("panel", f"idle {idle_sec}s > {s['idle_minutes']}min, auto stop")
+        do_stop(reason="idle")
+        return
+
+    if should_retry_boot:
+        # Colab 内核偶发 "Connection was lost."：/content 还在，重跑只补隧道后那段，几乎不下载
+        log_to("panel", "bootstrap died with 'Connection was lost', retrying once")
+        set_state(step="内核掉线，自动重跑引导（复用已下载文件）")
+        try:
+            start_bootstrap(session, preset_key, s)
+        except Exception as e:
+            log_to("panel", f"bootstrap retry failed: {e}")
+
+    if not tunnel_alive():
+        with LOCK:
+            if STATE["state"] != "running" or now() < TUNNEL_RETRY["next"]:
                 return
-        elif boot_tail():
-            STATE["boot_tail"] = boot_tail()
-        if not health and not BOOT_RETRY["done"] and boot_died_kernel():
-            # Colab 内核偶发 "Connection was lost."：/content 还在，重跑只补隧道后那段，几乎不下载
-            BOOT_RETRY.update(done=True, n=BOOT_RETRY["n"] + 1)
-            log_to("panel", "bootstrap died with 'Connection was lost', retrying once")
-            set_state(step="内核掉线，自动重跑引导（复用已下载文件）")
-            try:
-                start_bootstrap(STATE.get("session") or s["session_name"], s["preset"], s)
-            except Exception as e:
-                log_to("panel", f"bootstrap retry failed: {e}")
-        if not tunnel_alive():
-            if now() < TUNNEL_RETRY["next"]:
+            delay = TUNNEL_RETRY["delay"]
+        log_to("panel", f"tunnel died, restarting (delay={delay}s)")
+        set_state(step="隧道断开，重连中")
+        try:
+            sync_pubkey(session)
+        except Exception as e:
+            log_to("panel", f"pubkey resync failed: {e}")
+        ok = start_tunnel(session, port)
+        with LOCK:
+            if STATE["state"] != "running":
                 return
-            log_to("panel", f"tunnel died, restarting (delay={TUNNEL_RETRY['delay']}s)")
-            set_state(step="隧道断开，重连中")
-            try:
-                sync_pubkey(STATE.get("session") or s["session_name"])
-            except Exception as e:
-                log_to("panel", f"pubkey resync failed: {e}")
-            ok = start_tunnel(STATE.get("session") or s["session_name"], port)
             if ok:
                 TUNNEL_RETRY.update(next=0.0, delay=20)
                 TUNNEL_FAILS["n"] = 0
+                STATE["step"] = "模型运行中" if STATE["health"] else "等待模型就绪"
             else:
                 TUNNEL_FAILS["n"] += 1
-                TUNNEL_RETRY.update(next=now() + TUNNEL_RETRY["delay"],
-                                    delay=min(180, TUNNEL_RETRY["delay"] * 2))
+                TUNNEL_RETRY.update(
+                    next=now() + TUNNEL_RETRY["delay"],
+                    delay=min(180, TUNNEL_RETRY["delay"] * 2),
+                )
                 if TUNNEL_FAILS["n"] >= 4:
-                    set_state(state="error", step="隧道重连失败",
-                              error="连续多次重连失败：先在面板点「停止」，再点「启动」。"
-                                    "如果是刚换过会话，这是 host key 变更导致的，重启面板容器即可。")
+                    STATE.update(
+                        state="error",
+                        step="隧道重连失败",
+                        error="连续多次重连失败：先在面板点「停止」，再点「启动」。"
+                              "如果是刚换过会话，这是 host key 变更导致的，重启面板容器即可。",
+                    )
 
 
 def supervisor() -> None:
@@ -634,21 +764,47 @@ def reconcile() -> None:
     rc, out = run_cli(["status"], 120)
     log_to("panel", f"reconcile rc={rc}: {out[-200:]}")
     if needs_login(out):
-        set_state(state="error", step="需要登录 Colab",
-                  error="OAuth token 不可用：在 NAS 上跑 colab 登录后，把 "
-                        "~/.local/share/python_keyring/keyring_pass.cfg 覆盖到 "
-                        "/volume1/docker/colab-ctl/secrets/ 再重启容器")
+        with LOCK:
+            if STATE["state"] == "stopped":
+                STATE.update(
+                    state="error",
+                    step="需要登录 Colab",
+                    error="OAuth token 不可用：在 NAS 上跑 colab 登录后，把 "
+                          "~/.local/share/python_keyring/keyring_pass.cfg 覆盖到 "
+                          "/volume1/docker/colab-ctl/secrets/ 再重启容器",
+                )
         return
-    if rc == 0 and "no active sessions" not in out.lower():
-        session = STATE.get("session") or s["session_name"]
-        set_state(state="running", session=session, preset=s["preset"],
-                  step="接管已有会话", since=now(), last_activity=now())
+    session = s["session_name"]
+    if rc == 0 and "no active sessions" not in out.lower() and _session_in_status(session, out):
+        with LOCK:
+            if STATE["state"] != "stopped":
+                return
+            STATE.update(
+                state="running",
+                session=session,
+                preset=s["preset"],
+                step="接管已有会话",
+                since=now(),
+                last_activity=now(),
+            )
         start_tunnel(session, s["port"])
 
 
 # ---------------------------------------------------------------- web app
 
-app = FastAPI(title="colab-ctl")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    log_to("panel", "colab-ctl starting")
+    threading.Thread(target=reconcile, daemon=True).start()
+    threading.Thread(target=supervisor, daemon=True).start()
+    try:
+        yield
+    finally:
+        kill_bootstrap()
+        kill_tunnel()
+
+
+app = FastAPI(title="colab-ctl", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
 
 
@@ -657,7 +813,7 @@ def auth_ok(request: Request) -> bool:
     if not token:
         return True
     got = request.headers.get("x-token") or request.query_params.get("token") or ""
-    return got == token
+    return hmac.compare_digest(got, token)
 
 
 def require(request: Request) -> None:
@@ -665,11 +821,46 @@ def require(request: Request) -> None:
         raise HTTPException(status_code=401, detail="invalid token")
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    log_to("panel", "colab-ctl starting")
-    threading.Thread(target=reconcile, daemon=True).start()
-    threading.Thread(target=supervisor, daemon=True).start()
+def _safe_settings(s: dict, include_llama_key: bool = False) -> dict:
+    out = {k: v for k, v in s.items() if k not in ("api_token", "llama_api_key")}
+    if include_llama_key:
+        out["llama_api_key"] = s.get("llama_api_key", "")
+    out["has_api_token"] = bool(s.get("api_token"))
+    return out
+
+
+def _format_proxy_line(raw: str) -> str:
+    try:
+        rec = json.loads(raw)
+    except Exception:
+        return raw
+    if not isinstance(rec, dict):
+        return raw
+    ts = rec.get("ts", "")
+    status = rec.get("status", "?")
+    label = rec.get("label") or "passthrough"
+    model = rec.get("model") or "-"
+    mode = "stream" if rec.get("stream") else "sync"
+    eff = rec.get("effort_raw")
+    en = rec.get("enable_raw")
+    ms = rec.get("ms")
+    rc = rec.get("reasoning_chars")
+    cc = rec.get("content_chars")
+    err = rec.get("err")
+    parts = [
+        f"{ts}",
+        f"[{status}]",
+        f"{label}",
+        f"{model} ({mode})",
+        f"raw=(effort={eff}, enable={en})",
+    ]
+    if rc is not None or cc is not None:
+        parts.append(f"out=(think:{rc or 0}, text:{cc or 0})")
+    if ms is not None:
+        parts.append(f"{ms}ms")
+    if err:
+        parts.append(f"ERR: {str(err)[:120]}")
+    return "  ".join(parts)
 
 
 @app.get("/api/health")
@@ -681,17 +872,32 @@ def api_health() -> dict:
 def api_state(request: Request) -> dict:
     require(request)
     s = load_settings()
-    with LOCK:
-        st = dict(STATE)
+    st = get_state_snapshot()
     idle = now() - st["last_activity"] if st["last_activity"] else 0
     st["idle_seconds"] = int(idle)
     st["idle_limit"] = s["idle_minutes"] * 60
-    st["settings"] = {k: v for k, v in s.items() if k != "llama_api_key"}
+    st["settings"] = _safe_settings(s, include_llama_key=False)
     st["presets"] = {k: v["label"] for k, v in PRESETS.items()}
+    st["presets_meta"] = {
+        k: {
+            "label": v["label"],
+            "gpu": v["gpu"],
+            "quant": v["quant"],
+            "ctx": v["ctx"],
+            "np": v["np"],
+            "ple_cpu": v["ple_cpu"],
+            "size_gb": v["size_gb"],
+            "vram_hint": v["vram_hint"],
+            "speed_hint": v["speed_hint"],
+        }
+        for k, v in PRESETS.items()
+    }
     st["uptime"] = int(now() - st["since"]) if st["since"] else 0
     st["tunnel"] = tunnel_alive()
     # 给客户端的接入参数：面板所在主机的局域网地址（从请求 Host 推断），不是容器的 127.0.0.1
-    host = (request.headers.get("host") or "").split(":")[0] or "127.0.0.1"
+    raw_host = request.headers.get("host") or ""
+    hostname = urllib.parse.urlsplit(f"//{raw_host}").hostname or "127.0.0.1"
+    host = f"[{hostname}]" if ":" in hostname else hostname
     st["endpoint"] = {
         "base_url": f"http://{host}:{s['port']}/v1",
         "proxy_base_url": f"http://{host}:8091/v1",
@@ -705,12 +911,50 @@ def api_state(request: Request) -> dict:
     return st
 
 
+@app.get("/api/proxy")
+def api_proxy(request: Request) -> dict:
+    require(request)
+    try:
+        with urllib.request.urlopen(f"{PROXY_URL}/proxy/health", timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8") or "{}")
+        stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+        total = sum(int(v) for v in stats.values() if isinstance(v, (int, float)))
+        return {
+            "alive": True,
+            "upstream_ok": bool(data.get("ok")),
+            "upstream": data.get("upstream") or data.get("upstream_error"),
+            "stats": stats,
+            "total": total,
+        }
+    except Exception as exc:
+        return {
+            "alive": False,
+            "upstream_ok": False,
+            "upstream": str(exc),
+            "stats": {},
+            "total": 0,
+        }
+
+
 @app.post("/api/start")
 def api_start(request: Request) -> dict:
     require(request)
     with LOCK:
         if STATE["state"] in ("starting", "running", "stopping"):
             raise HTTPException(status_code=409, detail=f"当前状态 {STATE['state']}")
+        STATE.update(
+            state="starting",
+            step="准备启动",
+            error="",
+            stop_reason="",
+            since=now(),
+            last_activity=now(),
+            health=False,
+            boot_tail="",
+        )
+        BOOT_RETRY.update(done=False, n=0)
+        TUNNEL_RETRY.update(next=0.0, delay=20)
+        TUNNEL_FAILS["n"] = 0
     threading.Thread(target=do_start, daemon=True).start()
     return {"ok": True}
 
@@ -719,8 +963,10 @@ def api_start(request: Request) -> dict:
 def api_stop(request: Request) -> dict:
     require(request)
     with LOCK:
-        if STATE["state"] == "stopped":
-            return {"ok": True, "note": "already stopped"}
+        cur = STATE["state"]
+        if cur in ("stopped", "stopping"):
+            return {"ok": True, "note": f"already {cur}"}
+        STATE.update(state="stopping", step="正在停止", stop_reason="manual")
     threading.Thread(target=do_stop, kwargs={"reason": "manual"}, daemon=True).start()
     return {"ok": True}
 
@@ -728,51 +974,100 @@ def api_stop(request: Request) -> dict:
 @app.get("/api/settings")
 def api_get_settings(request: Request) -> dict:
     require(request)
-    return load_settings()
+    return _safe_settings(load_settings(), include_llama_key=True)
 
 
 @app.post("/api/settings")
 async def api_set_settings(request: Request) -> dict:
     require(request)
     body = await request.json()
-    patch = {}
-    if "preset" in body and body["preset"] in PRESETS:
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="body must be a JSON object")
+
+    patch: dict = {}
+    if "preset" in body:
+        if body["preset"] not in PRESETS:
+            raise HTTPException(status_code=400, detail="无效的 preset")
         patch["preset"] = body["preset"]
+
     if "idle_minutes" in body:
-        patch["idle_minutes"] = max(1, min(600, int(body["idle_minutes"])))
+        raw_idle = body["idle_minutes"]
+        if isinstance(raw_idle, bool):
+            raise HTTPException(status_code=400, detail="idle_minutes 必须为整数")
+        try:
+            idle_val = int(raw_idle)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="idle_minutes 必须为整数")
+        patch["idle_minutes"] = max(1, min(600, idle_val))
+
     if "auto_stop" in body:
         patch["auto_stop"] = bool(body["auto_stop"])
-    if "api_token" in body:
-        patch["api_token"] = str(body["api_token"])
-    if "llama_api_key" in body and str(body["llama_api_key"]).strip():
-        patch["llama_api_key"] = str(body["llama_api_key"]).strip()
-    if "model_alias" in body and str(body["model_alias"]).strip():
-        patch["model_alias"] = str(body["model_alias"]).strip()[:48]
-    if "reasoning" in body and str(body["reasoning"]) in ("off", "auto", "low", "high", "xhigh"):
-        patch["reasoning"] = str(body["reasoning"])
-    if "session_name" in body and str(body["session_name"]).strip():
-        patch["session_name"] = str(body["session_name"]).strip()[:32]
+
+    if body.get("clear_api_token") is True:
+        patch["api_token"] = ""
+    elif "api_token" in body:
+        tok = str(body["api_token"])
+        if tok:
+            patch["api_token"] = tok
+
+    if "llama_api_key" in body:
+        key = str(body["llama_api_key"]).strip()
+        if key:
+            if any(ord(c) < 32 for c in key):
+                raise HTTPException(status_code=400, detail="llama_api_key 包含非法控制字符")
+            patch["llama_api_key"] = key
+
+    if "model_alias" in body:
+        alias = str(body["model_alias"]).strip()
+        if not alias or len(alias) > 48 or any(ord(c) < 32 for c in alias):
+            raise HTTPException(status_code=400, detail="model_alias 须为 1-48 位可见字符")
+        patch["model_alias"] = alias
+
+    if "reasoning" in body:
+        r_val = str(body["reasoning"])
+        if r_val not in ("off", "auto", "low", "high", "xhigh"):
+            raise HTTPException(status_code=400, detail="reasoning 无效")
+        patch["reasoning"] = r_val
+
+    if "session_name" in body:
+        sname = str(body["session_name"]).strip()
+        if not SESSION_RE.match(sname):
+            raise HTTPException(
+                status_code=400,
+                detail="session_name 只能包含字母、数字、下划线或连字符（1-32位）",
+            )
+        patch["session_name"] = sname
+
     s = save_settings(patch)
-    log_to("panel", f"settings updated {patch}")
-    return s
+    safe_patch = {
+        k: ("***" if k in ("api_token", "llama_api_key") and v else v)
+        for k, v in patch.items()
+    }
+    log_to("panel", f"settings updated {safe_patch}")
+    return _safe_settings(s, include_llama_key=True)
 
 
 @app.get("/api/logs")
 def api_logs(request: Request, name: str = "panel", lines: int = 150) -> dict:
     require(request)
-    if name not in ("panel", "tunnel", "bootstrap"):
+    if name not in ("panel", "tunnel", "bootstrap", "proxy"):
         raise HTTPException(status_code=400, detail="bad name")
+    count = max(10, min(int(lines), 1000))
+    if name == "proxy":
+        f = LOGS / "proxy.jsonl"
+        raw_lines = _read_tail_lines(f, count)
+        formatted = [_format_proxy_line(x) for x in raw_lines if x.strip()]
+        return {"name": name, "text": "\n".join(formatted)}
     f = LOGS / f"{name}.log"
-    if not f.exists():
-        return {"name": name, "text": ""}
-    data = f.read_text("utf-8", errors="replace").splitlines()
-    return {"name": name, "text": "\n".join(data[-max(10, min(lines, 1000)):])}
+    data = _read_tail_lines(f, count)
+    return {"name": name, "text": "\n".join(data)}
 
 
 @app.get("/api/usage")
 def api_usage(request: Request, hours: int = 168) -> dict:
     require(request)
-    since = now() - hours * 3600
+    hours_clamped = max(1, min(int(hours), 24 * 90))
+    since = now() - hours_clamped * 3600
     c = db()
     rows = c.execute("SELECT ts, balance, rate, state FROM samples WHERE ts > ? ORDER BY ts",
                      (since,)).fetchall()
@@ -782,9 +1077,10 @@ def api_usage(request: Request, hours: int = 168) -> dict:
     avg = c.execute("SELECT AVG(rate) FROM samples WHERE ts >= ? AND rate IS NOT NULL AND rate > 0.05",
                     (month_start,)).fetchone()
     c.close()
+    cur_balance = get_state_snapshot().get("balance")
     spent = None
-    if first and STATE["balance"] is not None:
-        spent = round(max(0.0, first[0] - STATE["balance"]), 2)
+    if first and cur_balance is not None:
+        spent = round(max(0.0, first[0] - cur_balance), 2)
     ref_rate = (avg[0] if avg and avg[0] else 12.35)
     return {"samples": [{"ts": r[0], "balance": r[1], "rate": r[2], "state": r[3]} for r in rows],
             "month_spent": spent,
@@ -798,4 +1094,3 @@ def index() -> HTMLResponse:
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
-

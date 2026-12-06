@@ -16,33 +16,97 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+import httpx
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-UPSTREAM = "http://127.0.0.1:8090"
-LOG_PATH = Path(os.environ.get("CTL_LOG_DIR", "/data/logs")) / "proxy.jsonl"
+UPSTREAM = os.environ.get("PROXY_UPSTREAM", "http://127.0.0.1:8090").rstrip("/")
+DATA_DIR = Path(os.environ.get("CTL_DATA", "/data"))
+LOG_PATH = Path(os.environ.get("CTL_LOG_DIR", str(DATA_DIR / "logs"))) / "proxy.jsonl"
+SETTINGS_PATH = DATA_DIR / "settings.json"
+LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_TAIL_BYTES = 262144
+
 LOG_LOCK = threading.Lock()
 CHAT_PATHS = ("/v1/chat/completions", "/v1/completions")
 OFF_VALUES = {"none", "off", "false", "0", "no", "disabled"}
 PASSTHROUGH = {"low", "high", "xhigh"}
 ALIAS = {"minimal": "low", "medium": "high", "max": "xhigh"}
+HOP_BY_HOP_REQ = {"host", "content-length", "connection", "accept-encoding", "transfer-encoding"}
+HOP_BY_HOP_RESP = {"content-length", "transfer-encoding", "connection", "content-encoding"}
 
-app = FastAPI(title="colab-ctl effort proxy")
 STATS: dict[str, int] = {}
 _LOCK = threading.Lock()
+CLIENT: httpx.AsyncClient | None = None
+
+
+def _make_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=UPSTREAM,
+        timeout=httpx.Timeout(connect=10.0, read=900.0, write=60.0, pool=10.0),
+        limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+    )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global CLIENT
+    CLIENT = _make_client()
+    try:
+        yield
+    finally:
+        if CLIENT is not None:
+            await CLIENT.aclose()
+            CLIENT = None
+
+
+app = FastAPI(title="colab-ctl effort proxy", lifespan=lifespan)
+
+
+def _get_client() -> httpx.AsyncClient:
+    global CLIENT
+    if CLIENT is None:
+        CLIENT = _make_client()
+    return CLIENT
 
 
 def _bump(key: str) -> None:
     with _LOCK:
         STATS[key] = STATS.get(key, 0) + 1
+
+
+def _stats_copy() -> dict[str, int]:
+    with _LOCK:
+        return dict(STATS)
+
+
+def _load_api_token() -> str:
+    if not SETTINGS_PATH.exists():
+        return ""
+    try:
+        data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return str(data.get("api_token") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _require_token(request: Request) -> None:
+    token = _load_api_token()
+    if not token:
+        return
+    got = request.headers.get("x-token") or ""
+    if not hmac.compare_digest(got, token):
+        raise HTTPException(status_code=401, detail="invalid token")
 
 
 def _log(rec: dict) -> None:
@@ -51,10 +115,28 @@ def _log(rec: dict) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(rec, ensure_ascii=False)
         with LOG_LOCK:
+            if LOG_PATH.exists() and LOG_PATH.stat().st_size >= LOG_MAX_BYTES:
+                os.replace(LOG_PATH, LOG_PATH.with_name(LOG_PATH.name + ".1"))
             with LOG_PATH.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
     except Exception:
         pass
+
+
+def _read_tail_lines(path: Path, n: int, max_bytes: int = LOG_TAIL_BYTES) -> list[str]:
+    if not path.exists():
+        return []
+    with path.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        start = max(0, size - max_bytes)
+        fh.seek(start)
+        raw = fh.read()
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
+    return lines[-n:]
 
 
 def _probe(payload: dict) -> dict:
@@ -68,8 +150,9 @@ def _probe(payload: dict) -> dict:
         "enable_raw": payload.get("enable_thinking"),
         "kwargs_raw": payload.get("chat_template_kwargs"),
         "n_msgs": len(msgs),
-        "hist_reasoning": sum(1 for m in msgs
-                              if isinstance(m, dict) and m.get("reasoning_content")),
+        "hist_reasoning": sum(
+            1 for m in msgs if isinstance(m, dict) and m.get("reasoning_content")
+        ),
         "max_tokens": payload.get("max_tokens"),
         "t0": time.perf_counter(),
     }
@@ -117,22 +200,21 @@ def rewrite(payload: dict) -> tuple[dict, str]:
     return payload, label
 
 
-def _headers(request: Request) -> dict:
-    out = {}
-    for k, v in request.headers.items():
-        if k.lower() in ("host", "content-length", "connection", "accept-encoding"):
-            continue
-        out[k] = v
+def _req_headers(request: Request) -> dict[str, str]:
+    return {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in HOP_BY_HOP_REQ
+    }
+
+
+def _resp_headers(up: httpx.Response, label: str | None) -> dict[str, str]:
+    out = {
+        k: v for k, v in up.headers.items()
+        if k.lower() not in HOP_BY_HOP_RESP
+    }
+    if label:
+        out["x-proxy-effort"] = label
     return out
-
-
-def _upstream(request: Request, body: bytes | None):
-    url = UPSTREAM + request.url.path
-    if request.url.query:
-        url += "?" + request.url.query
-    req = urllib.request.Request(url, data=body, method=request.method,
-                                 headers=_headers(request))
-    return urllib.request.urlopen(req, timeout=900)
 
 
 def _finish(probe: dict | None, extra: dict) -> None:
@@ -148,103 +230,141 @@ def _finish(probe: dict | None, extra: dict) -> None:
 def _count(payload: dict) -> dict:
     out: dict = {"reasoning_chars": 0, "content_chars": 0}
     try:
-        ch = (payload.get("choices") or [{}])[0]
-        msg = ch.get("message") or {}
+        choices = payload.get("choices")
+        ch = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        msg = ch.get("message") if isinstance(ch.get("message"), dict) else {}
         out["reasoning_chars"] = len(msg.get("reasoning_content") or "")
         out["content_chars"] = len(msg.get("content") or "")
         out["finish"] = ch.get("finish_reason")
-        usage = payload.get("usage") or {}
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         out["completion_tokens"] = usage.get("completion_tokens")
     except Exception:
         pass
     return out
 
 
-def _respond(request: Request, body: bytes | None, label: str | None, probe: dict | None = None):
+def _accumulate_sse_line(raw_line: bytes, acc: dict) -> None:
+    line = raw_line.strip()
+    if not line.startswith(b"data:"):
+        return
+    raw = line[5:].strip()
+    if raw == b"[DONE]":
+        return
     try:
-        up = _upstream(request, body)
-    except urllib.error.HTTPError as exc:
-        data = exc.read()
-        resp = Response(content=data, status_code=exc.code,
-                        media_type=exc.headers.get("Content-Type", "application/json"))
-        if label:
-            resp.headers["x-proxy-effort"] = label
-        _finish(probe, {"status": exc.code, "label": label,
-                        "err": data[:200].decode("utf-8", "replace")})
-        return resp
+        obj = json.loads(raw)
+    except Exception:
+        return
+    if not isinstance(obj, dict):
+        return
+    acc["chunks"] += 1
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return
+    ch = choices[0]
+    if not isinstance(ch, dict):
+        return
+    delta = ch.get("delta")
+    if isinstance(delta, dict):
+        rc = delta.get("reasoning_content")
+        ct = delta.get("content")
+        if isinstance(rc, str):
+            acc["reasoning_chars"] += len(rc)
+        if isinstance(ct, str):
+            acc["content_chars"] += len(ct)
+    if ch.get("finish_reason"):
+        acc["finish"] = ch["finish_reason"]
+
+
+async def _respond(request: Request, body: bytes | None, label: str | None, probe: dict | None = None):
+    client = _get_client()
+    target = request.url.path
+    if request.url.query:
+        target += "?" + request.url.query
+    req = client.build_request(
+        method=request.method,
+        url=target,
+        content=body,
+        headers=_req_headers(request),
+    )
+    try:
+        up = await client.send(req, stream=True)
     except Exception as exc:
         _finish(probe, {"status": 502, "label": label, "err": str(exc)})
         return JSONResponse(
             {"error": {"message": f"proxy: upstream unreachable: {exc}", "type": "proxy_error"}},
-            status_code=502)
+            status_code=502,
+        )
 
-    ctype = up.headers.get("Content-Type", "application/json")
-    extra = {"x-proxy-effort": label} if label else {}
-    if "text/event-stream" in ctype:
+    ctype = up.headers.get("content-type", "application/json")
+    headers = _resp_headers(up, label)
+
+    if "text/event-stream" in ctype.lower() and up.status_code < 400:
         acc = {"reasoning_chars": 0, "content_chars": 0, "chunks": 0, "finish": None}
 
-        def gen():
+        async def gen():
             buf = b""
             try:
-                while True:
-                    chunk = up.read(4096)
+                async for chunk in up.aiter_raw():
                     if not chunk:
-                        break
+                        continue
                     buf += chunk
                     while b"\n" in buf:
                         line, buf = buf.split(b"\n", 1)
-                        line = line.strip()
-                        if not line.startswith(b"data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if raw == b"[DONE]":
-                            continue
-                        try:
-                            obj = json.loads(raw)
-                        except Exception:
-                            continue
-                        acc["chunks"] += 1
-                        ch = (obj.get("choices") or [{}])[0]
-                        delta = ch.get("delta") or {}
-                        acc["reasoning_chars"] += len(delta.get("reasoning_content") or "")
-                        acc["content_chars"] += len(delta.get("content") or "")
-                        if ch.get("finish_reason"):
-                            acc["finish"] = ch["finish_reason"]
+                        _accumulate_sse_line(line, acc)
                     yield chunk
+                if buf.strip():
+                    _accumulate_sse_line(buf, acc)
             finally:
-                up.close()
-                acc.update({"status": 200, "label": label})
+                await up.aclose()
+                acc.update({"status": up.status_code, "label": label})
                 _finish(probe, acc)
 
-        return StreamingResponse(gen(), media_type=ctype, headers=extra)
+        return StreamingResponse(gen(), status_code=up.status_code, media_type=ctype, headers=headers)
 
-    data = up.read()
-    up.close()
-    rec: dict = {"status": up.status, "label": label}
     try:
-        rec.update(_count(json.loads(data.decode("utf-8"))))
-    except Exception:
-        rec["bytes"] = len(data)
+        data = await up.aread()
+    finally:
+        await up.aclose()
+
+    rec: dict = {"status": up.status_code, "label": label}
+    if up.status_code >= 400:
+        rec["err"] = data[:200].decode("utf-8", "replace")
+    else:
+        try:
+            rec.update(_count(json.loads(data.decode("utf-8"))))
+        except Exception:
+            rec["bytes"] = len(data)
     _finish(probe, rec)
-    return Response(content=data, status_code=up.status, media_type=ctype, headers=extra)
+    return Response(content=data, status_code=up.status_code, media_type=ctype, headers=headers)
 
 
 @app.get("/proxy/health")
-def proxy_health() -> dict:
+async def proxy_health() -> dict:
+    client = _get_client()
     try:
-        with urllib.request.urlopen(UPSTREAM + "/health", timeout=5) as r:
-            up = json.loads(r.read().decode() or "{}")
-        return {"ok": True, "upstream": up, "stats": dict(STATS)}
+        r = await client.get("/health", timeout=1.5)
+        up = r.json() if r.content else {}
+        return {"ok": r.status_code == 200, "upstream": up, "stats": _stats_copy()}
     except Exception as exc:
-        return {"ok": False, "upstream": str(exc), "stats": dict(STATS)}
+        return {"ok": False, "upstream_error": str(exc), "stats": _stats_copy()}
 
 
 @app.get("/proxy/log")
-def proxy_log(n: int = 30) -> dict:
+def proxy_log(request: Request, n: int = 30) -> dict:
     """最近 n 条请求记录，用来核对客户端发出的思考参数。"""
+    _require_token(request)
+    count = max(1, min(int(n), 500))
     try:
-        lines = LOG_PATH.read_text(encoding="utf-8").splitlines()[-n:]
-        return {"path": str(LOG_PATH), "lines": [json.loads(x) for x in lines if x.strip()]}
+        lines = _read_tail_lines(LOG_PATH, count)
+        parsed = []
+        for x in lines:
+            if not x.strip():
+                continue
+            try:
+                parsed.append(json.loads(x))
+            except Exception:
+                continue
+        return {"path": str(LOG_PATH), "lines": parsed}
     except Exception as exc:
         return {"path": str(LOG_PATH), "lines": [], "error": str(exc)}
 
@@ -262,5 +382,5 @@ async def forward(path: str, request: Request):
             payload, label = rewrite(payload)
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             _bump(label)
-            return _respond(request, body, label, probe)
-    return _respond(request, body or None, None)
+            return await _respond(request, body, label, probe)
+    return await _respond(request, body or None, None)

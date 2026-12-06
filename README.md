@@ -10,9 +10,10 @@
 | 文件 | 作用 |
 |---|---|
 | `app/main.py` | FastAPI + 状态机 + 巡检线程（10 s 一次） |
-| `app/static/index.html` | 单页控制台，2 s 轮询 |
-| `app/entrypoint.sh` | 把 `/secrets` 里的 ssh key / keyring 放进 `$HOME`，再起 uvicorn |
-| `docker-compose.yml` | 8099 控制台、8090 模型端点 |
+| `app/proxy.py` | 异步思考强度改写代理（8091 → 8090） |
+| `app/static/index.html` | 单页运维仪表盘，2 s 智能轮询 |
+| `app/entrypoint.sh` | 把 `/secrets` 里的 ssh key / keyring 放进 `$HOME`，守护 8091 & 8099 双进程 |
+| `docker-compose.yml` | 8099 控制台、8090 模型端点、8091 改写代理，内置容器健康检查 |
 
 ## 状态机
 
@@ -59,7 +60,7 @@ docker compose up -d --build
 
 | 路径 | 内容 |
 |---|---|
-| `data/` | 会话状态 `sessions.json`、日志、CU 采样、`home/`（容器内 SSH 密钥副本） |
+| `data/` | 设置 `settings.json`、日志（含 2 MB 自动轮转）、CU 采样 `usage.db`、`home/`（容器内 SSH 密钥与 OAuth keyring 副本） |
 | `secrets/` | 只读挂载，进容器后复制到 `$HOME` |
 | `tmp/` | 临时文件 |
 
@@ -67,11 +68,13 @@ docker compose up -d --build
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/state` | 状态、健康、余额、空闲倒计时、设置 |
+| GET | `/api/health` | 面板存活探针 |
+| GET | `/api/state` | 状态、健康、隧道、余额、空闲倒计时、设置、预设元数据 |
+| GET | `/api/proxy` | 查询 8091 代理存活与思考强度改写计数 |
 | POST | `/api/start` | 异步启动（立即返回，进度看 `step`） |
 | POST | `/api/stop` | 异步停止 |
-| GET/POST | `/api/settings` | `preset` / `idle_minutes` / `auto_stop` / `api_token` |
-| GET | `/api/logs?name=panel\|tunnel\|bootstrap` | 日志尾巴 |
+| GET/POST | `/api/settings` | `preset` / `idle_minutes` / `auto_stop` / `reasoning` / `model_alias` / `session_name` / `llama_api_key` / `api_token` |
+| GET | `/api/logs?name=panel\|tunnel\|bootstrap\|proxy` | 日志尾巴（支持代理请求格式化视图） |
 | GET | `/api/usage?hours=720` | CU 采样与本月消耗 |
 
 ## 预设
