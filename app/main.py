@@ -51,7 +51,7 @@ PRESETS = {
         "label": "L4 24GB × Q2_K_XL（26 GB）",
         "gpu": "L4",
         "quant": "UD-Q2_K_XL",
-        "ctx": 32768,
+        "ctx": 65536,
         "np": 1,
         "ple_cpu": True,
         "shards": [
