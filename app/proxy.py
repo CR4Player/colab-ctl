@@ -1,18 +1,9 @@
-"""Reasoning-effort rewriting proxy: 客户端 -> 8091 -> llama-server(127.0.0.1:8090)
+"""Preset-adaptive reasoning proxy: 客户端 -> 8091 -> llama-server(127.0.0.1:8090)
 
-为什么要这层：Qwen4 的 chat 模板只认 low / high / xhigh / off 四种写法，
-而各类客户端（Cherry Studio 的「默认/关闭/自动」等）发出的值五花八门：
-
-  - 顶层 reasoning_effort=none   -> llama-server 静默忽略（照常思考）
-  - 顶层 reasoning_effort=auto   -> Jinja 抛异常 -> HTTP 500
-  - 想真关掉思考                -> 必须发 chat_template_kwargs={"enable_thinking":false,"reasoning_effort":"off"}
-
-映射规则：
-  none / off / false / 0 / enable_thinking=false -> kwargs{enable_thinking:false, reasoning_effort:off}
-  auto / default / 缺省                          -> 不干预（交给服务端默认）
-  minimal -> low, medium -> high, max -> xhigh
-  low / high / xhigh                             -> 原样转成 kwargs
-  其它未知值                                      -> 丢弃（避免 500），计数可在 /proxy/health 看
+不同模型家族的 chat_template 对思考参数的要求不同，8091 按当前运行预设自动切换改写策略：
+  - qwen4  (Qwen4-35B):    仅认 low / high / xhigh / off；关思考需 enable_thinking=false + reasoning_effort=off
+  - qwen38 (Qwen3.8-180B): 仅认 low / medium / xhigh（不认 high / off）；关思考仅传 enable_thinking=false
+  - toggle (GLM-4.7/4.5):  仅认布尔 enable_thinking；开=true / 关=false，不注入多余 reasoning_effort
 """
 from __future__ import annotations
 
@@ -32,14 +23,27 @@ UPSTREAM = os.environ.get("PROXY_UPSTREAM", "http://127.0.0.1:8090").rstrip("/")
 DATA_DIR = Path(os.environ.get("CTL_DATA", "/data"))
 LOG_PATH = Path(os.environ.get("CTL_LOG_DIR", str(DATA_DIR / "logs"))) / "proxy.jsonl"
 SETTINGS_PATH = DATA_DIR / "settings.json"
+RUNTIME_MODE_PATH = DATA_DIR / "runtime_mode.json"
 LOG_MAX_BYTES = 2 * 1024 * 1024
 LOG_TAIL_BYTES = 262144
 
 LOG_LOCK = threading.Lock()
 CHAT_PATHS = ("/v1/chat/completions", "/v1/completions")
 OFF_VALUES = {"none", "off", "false", "0", "no", "disabled"}
-PASSTHROUGH = {"low", "high", "xhigh"}
-ALIAS = {"minimal": "low", "medium": "high", "max": "xhigh"}
+VALID_MODES = ("qwen4", "qwen38", "toggle")
+PRESET_REASONING_MODES = {
+    "l4-glm47": "toggle",
+    "l4-qwen4": "qwen4",
+    "g4-qwen38": "qwen38",
+    "g4-glm45": "toggle",
+    "l4-q2": "qwen4",
+    "g4-q8": "qwen38",
+}
+QWEN4_PASSTHROUGH = {"low", "high", "xhigh"}
+QWEN4_ALIAS = {"minimal": "low", "medium": "high", "max": "xhigh"}
+QWEN38_PASSTHROUGH = {"low", "medium", "xhigh"}
+QWEN38_ALIAS = {"minimal": "low", "high": "xhigh", "max": "xhigh"}
+TOGGLE_ON_VALUES = {"minimal", "low", "medium", "high", "xhigh", "max", "on", "true", "1", "yes"}
 HOP_BY_HOP_REQ = {"host", "content-length", "connection", "accept-encoding", "transfer-encoding"}
 HOP_BY_HOP_RESP = {"content-length", "transfer-encoding", "connection", "content-encoding"}
 
@@ -86,6 +90,28 @@ def _bump(key: str) -> None:
 def _stats_copy() -> dict[str, int]:
     with _LOCK:
         return dict(STATS)
+
+
+def _current_reasoning_mode() -> str:
+    """Resolve active template protocol from running session lock or saved preset."""
+    for path, field in ((RUNTIME_MODE_PATH, "reasoning_mode"), (SETTINGS_PATH, "preset")):
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if field == "reasoning_mode":
+            m = data.get("reasoning_mode")
+            if m in VALID_MODES:
+                return m
+        else:
+            m = PRESET_REASONING_MODES.get(data.get("preset"))
+            if m in VALID_MODES:
+                return m
+    return "qwen4"
 
 
 def _load_api_token() -> str:
@@ -158,11 +184,12 @@ def _probe(payload: dict) -> dict:
     }
 
 
-def rewrite(payload: dict) -> tuple[dict, str]:
-    """把请求体里的思考开关改写成模板认识的形式，返回 (body, 决策标签)。"""
+def rewrite(payload: dict, mode: str | None = None) -> tuple[dict, str]:
+    """把请求体里的思考开关按当前模型协议改写成模板认识的形式，返回 (body, 决策标签)。"""
     if not isinstance(payload, dict):
         return payload, "bad-body"
 
+    m = mode if mode in VALID_MODES else _current_reasoning_mode()
     kw = payload.get("chat_template_kwargs")
     kw = dict(kw) if isinstance(kw, dict) else {}
 
@@ -181,22 +208,47 @@ def rewrite(payload: dict) -> tuple[dict, str]:
     label = "passthrough"
     if enable is False or (isinstance(effort, str) and effort.strip().lower() in OFF_VALUES):
         kw["enable_thinking"] = False
-        kw["reasoning_effort"] = "off"
+        if m == "qwen4":
+            kw["reasoning_effort"] = "off"
         label = "off"
     elif isinstance(effort, str):
         e = effort.strip().lower()
         if e in ("", "auto", "default"):
             label = "auto"
-        elif e in ALIAS:
-            kw["reasoning_effort"] = ALIAS[e]
-            label = f"{e}->{ALIAS[e]}"
-        elif e in PASSTHROUGH:
-            kw["reasoning_effort"] = e
-            label = e
+        elif m == "qwen4":
+            if e in QWEN4_ALIAS:
+                mapped = QWEN4_ALIAS[e]
+                kw["reasoning_effort"] = mapped
+                label = f"{e}->{mapped}"
+            elif e in QWEN4_PASSTHROUGH:
+                kw["reasoning_effort"] = e
+                label = e
+            else:
+                label = f"drop:{e}"
+        elif m == "qwen38":
+            if e in QWEN38_ALIAS:
+                mapped = QWEN38_ALIAS[e]
+                kw["reasoning_effort"] = mapped
+                label = f"{e}->{mapped}"
+            elif e in QWEN38_PASSTHROUGH:
+                kw["reasoning_effort"] = e
+                label = e
+            else:
+                label = f"drop:{e}"
         else:
-            label = f"drop:{e}"
+            if e in TOGGLE_ON_VALUES:
+                kw["enable_thinking"] = True
+                label = "toggle:on"
+            else:
+                label = f"drop:{e}"
+    elif enable is True:
+        kw["enable_thinking"] = True
+        label = "toggle:on" if m == "toggle" else "on"
+
     if kw:
         payload["chat_template_kwargs"] = kw
+    else:
+        payload.pop("chat_template_kwargs", None)
     return payload, label
 
 
@@ -341,12 +393,13 @@ async def _respond(request: Request, body: bytes | None, label: str | None, prob
 @app.get("/proxy/health")
 async def proxy_health() -> dict:
     client = _get_client()
+    mode = _current_reasoning_mode()
     try:
         r = await client.get("/health", timeout=1.5)
         up = r.json() if r.content else {}
-        return {"ok": r.status_code == 200, "upstream": up, "stats": _stats_copy()}
+        return {"ok": r.status_code == 200, "upstream": up, "reasoning_mode": mode, "stats": _stats_copy()}
     except Exception as exc:
-        return {"ok": False, "upstream_error": str(exc), "stats": _stats_copy()}
+        return {"ok": False, "upstream_error": str(exc), "reasoning_mode": mode, "stats": _stats_copy()}
 
 
 @app.get("/proxy/log")
@@ -378,8 +431,10 @@ async def forward(path: str, request: Request):
         except Exception:
             payload = None
         if isinstance(payload, dict):
+            mode = _current_reasoning_mode()
             probe = _probe(payload)
-            payload, label = rewrite(payload)
+            probe["mode"] = mode
+            payload, label = rewrite(payload, mode=mode)
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             _bump(label)
             return await _respond(request, body, label, probe)

@@ -1234,7 +1234,7 @@
 
       <div class="ep-note">
         <div class="ep-note-title">8091 代理映射</div>
-        <div>OpenAI 兼容格式（带 <code>/v1</code>）。推荐连 <code>8091</code>：<code>none/off/false</code> 真正关思考，<code>auto/default</code> 透传，<code>minimal/medium/max</code> 转 <code>low/high/xhigh</code>；直连 <code>8090</code> 仅认 <code>low/high/xhigh</code>。</div>
+        <div>OpenAI 兼容格式（带 <code>/v1</code>）。<code>8091</code> 按当前预设自动适配模板：Qwen4（<code>low/high/xhigh</code>）、Qwen3.8（<code>low/medium/xhigh</code>）、GLM（布尔开关）；<code>none/off/false</code> 统一关思考，<code>auto</code> 透传。</div>
       </div>
     </section>
 
@@ -1269,6 +1269,7 @@
               <option value="off">off — 强制关思考</option>
               <option value="auto">auto — 交给客户端（配 8091）</option>
               <option value="low">low — 轻思考</option>
+              <option value="medium">medium — 中等思考</option>
               <option value="high">high — 标准思考</option>
               <option value="xhigh">xhigh — 最重思考</option>
             </select>

@@ -35,6 +35,7 @@ for _d in (DATA, LOGS, TMP, HOME, DATA / "config"):
     _d.mkdir(parents=True, exist_ok=True)
 
 SETTINGS_PATH = DATA / "settings.json"
+RUNTIME_MODE_PATH = DATA / "runtime_mode.json"
 DB_PATH = DATA / "usage.db"
 PROXY_URL = os.environ.get("PROXY_URL", "http://127.0.0.1:8091").rstrip("/")
 LOG_MAX_BYTES = 2 * 1024 * 1024
@@ -47,7 +48,7 @@ DEFAULTS = {
     "api_token": "",
     "llama_api_key": "qwen4-local-2026",
     "model_alias": "qwen4-abl",
-    "reasoning": "high",  # off | auto | low | high | xhigh
+    "reasoning": "high",  # off | auto | low | medium | high | xhigh
     "session_name": "ctl",
     "port": 8090,
 }
@@ -82,7 +83,7 @@ PRESETS = {
         "np": 1,
         "ple_cpu": True,
         "kv_type": "q8_0",
-        "reasoning_mode": "effort",
+        "reasoning_mode": "qwen4",
         "size_gb": 31,
         "vram_hint": "~21 GB",
         "speed_hint": "~40 tok/s",
@@ -102,7 +103,7 @@ PRESETS = {
         "np": 1,
         "ple_cpu": True,
         "kv_type": "q8_0",
-        "reasoning_mode": "effort",
+        "reasoning_mode": "qwen38",
         "size_gb": 97,
         "vram_hint": "~70 GB",
         "speed_hint": "~75 tok/s",
@@ -195,6 +196,28 @@ def save_settings(patch: dict) -> dict:
             s[k] = v
     SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), "utf-8")
     return s
+
+
+def _write_runtime_mode(preset_key: str) -> None:
+    """Persist the active session's reasoning protocol so 8091 proxy matches running server."""
+    preset = PRESETS.get(preset_key)
+    if not preset:
+        return
+    try:
+        RUNTIME_MODE_PATH.write_text(
+            json.dumps({"preset": preset_key, "reasoning_mode": preset["reasoning_mode"]}, ensure_ascii=False),
+            "utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _clear_runtime_mode() -> None:
+    try:
+        if RUNTIME_MODE_PATH.exists():
+            RUNTIME_MODE_PATH.unlink()
+    except Exception:
+        pass
 
 
 def get_state_snapshot() -> dict:
@@ -375,18 +398,22 @@ CTX = {preset["ctx"]}
 NP = {preset["np"]}
 PLE_CPU = {preset["ple_cpu"]!r}
 KV_TYPE = {preset.get("kv_type", "q8_0")!r}
-REASONING_MODE = {preset.get("reasoning_mode", "effort")!r}
+REASONING_MODE = {preset.get("reasoning_mode", "qwen4")!r}
 APIKEY = {s["llama_api_key"]!r}
 ALIAS = {s.get("model_alias", "qwen4-abl")!r}
 REASONING = {s.get("reasoning", "high")!r}
 # off   -> --reasoning off
 # auto  -> 不传服务端开关，由客户端/代理控制
-# low/high/xhigh -> effort 架构传 --reasoning-effort；toggle 架构仅开 --reasoning on
+# low/medium/high/xhigh -> qwen4(low/high/xhigh), qwen38(low/medium/xhigh), toggle(--reasoning on)
 if REASONING == "off":
     REASON_ARGS = ["--reasoning", "off"]
-elif REASONING in ("low", "high", "xhigh"):
-    if REASONING_MODE == "effort":
-        REASON_ARGS = ["--reasoning", "on", "--reasoning-effort", REASONING]
+elif REASONING in ("low", "medium", "high", "xhigh"):
+    if REASONING_MODE == "qwen4":
+        _eff = "high" if REASONING == "medium" else REASONING
+        REASON_ARGS = ["--reasoning", "on", "--reasoning-effort", _eff]
+    elif REASONING_MODE == "qwen38":
+        _eff = "xhigh" if REASONING == "high" else REASONING
+        REASON_ARGS = ["--reasoning", "on", "--reasoning-effort", _eff]
     else:
         REASON_ARGS = ["--reasoning", "on"]
 else:
@@ -670,6 +697,7 @@ def do_start() -> None:
     key = s["preset"] if s["preset"] in PRESETS else DEFAULTS["preset"]
     preset = PRESETS[key]
     session = s["session_name"]
+    _write_runtime_mode(key)
     try:
         set_state(state="starting", step="创建 Colab 会话", error="", session=session,
                   preset=key, since=now(), stop_reason="", health=False,
@@ -727,6 +755,7 @@ def do_stop(reason: str = "manual") -> None:
     set_state(step="终止 Colab 会话")
     rc, out = run_cli(["stop", "-s", session], 300)
     log_to("panel", f"stop rc={rc}: {out[-200:]}")
+    _clear_runtime_mode()
     set_state(state="stopped", step="", health=False, since=now())
     record_usage()
 
@@ -851,6 +880,7 @@ def reconcile() -> None:
         return
     session = s["session_name"]
     if rc == 0 and "no active sessions" not in out.lower() and _session_in_status(session, out):
+        _write_runtime_mode(s["preset"])
         with LOCK:
             if STATE["state"] != "stopped":
                 return
@@ -1002,6 +1032,7 @@ def api_proxy(request: Request) -> dict:
             "alive": True,
             "upstream_ok": bool(data.get("ok")),
             "upstream": data.get("upstream") or data.get("upstream_error"),
+            "reasoning_mode": data.get("reasoning_mode"),
             "stats": stats,
             "total": total,
         }
@@ -1010,6 +1041,7 @@ def api_proxy(request: Request) -> dict:
             "alive": False,
             "upstream_ok": False,
             "upstream": str(exc),
+            "reasoning_mode": None,
             "stats": {},
             "total": 0,
         }
@@ -1104,7 +1136,7 @@ async def api_set_settings(request: Request) -> dict:
 
     if "reasoning" in body:
         r_val = str(body["reasoning"])
-        if r_val not in ("off", "auto", "low", "high", "xhigh"):
+        if r_val not in ("off", "auto", "low", "medium", "high", "xhigh"):
             raise HTTPException(status_code=400, detail="reasoning 无效")
         patch["reasoning"] = r_val
 

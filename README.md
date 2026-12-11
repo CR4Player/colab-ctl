@@ -86,52 +86,33 @@ docker compose up -d --build
 | `g4-qwen38` | G4 96 GB | Qwen3.8-180B `i1-IQ4_XS`（97 GB） | 256K | ~70 GB / ~75 tok/s | 超长文写作与超长翻译主力，PLE/Engram 放 CPU |
 | `g4-glm45` | G4 96 GB | GLM-4.5-Air `Q4_K_M`（74 GB） | 128K | ~84 GB / ~65 tok/s | Tenet-Unslop 去 AI 味微调，中长篇中文小说特化 |
 
-远程引导脚本由面板按预设**现场生成**再 `colab exec -f` 过去：下 llama.cpp（b12977 cuda-12.8）、清理旧 `.gguf` 残留、下载对应模型分片、以 `-np 1 -ctk q8_0 -ctv q8_0 -fa on` 拉起 `llama-server`（其中 Qwen 系传入 `--reasoning-effort`，GLM 系按开关模式传入 `--reasoning on/off`）。`/content` 是临时盘，新会话冷启动时 HF 直连约 1–6 分钟；旧预设名 `l4-q2` / `g4-q8` 会自动迁移到 `l4-qwen4` / `g4-qwen38`。
+远程引导脚本由面板按预设**现场生成**再 `colab exec -f` 过去：下 llama.cpp（b12977 cuda-12.8）、清理旧 `.gguf` 残留、下载对应模型分片、以 `-np 1 -ctk q8_0 -ctv q8_0 -fa on` 拉起 `llama-server`（其中 `l4-qwen4` 传入 `low/high/xhigh`，`g4-qwen38` 自动适配为 `low/medium/xhigh`，GLM 系按开关模式传 `--reasoning on/off`）。`/content` 是临时盘，新会话冷启动时 HF 直连约 1–6 分钟；旧预设名 `l4-q2` / `g4-q8` 会自动迁移到 `l4-qwen4` / `g4-qwen38`。
 
-## 思考强度（实测）
+## 思考强度与 8091 自适应改写代理
 
-Qwen4-35B-A3B 的 chat 模板（`/props` → `chat_template_caps`）实测结果：
+不同模型家族的 `chat_template` 对思考参数的校验规则不同：
 
-| 取值 | 结果 | 说明 |
-|---|---|---|
-| `low` / `high` / `xhigh` | ✅ 生效 | 模板只认这三档；`high` 是默认 |
-| `minimal` / `medium` / `max` | ❌ HTTP 400 | `reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh` |
-| `none` / `off`（顶层字段） | ⚠️ 200 但被静默忽略 | 渲染仍是 `high`，思考照常发生 |
-| `auto` / `on` / 其他任意值 | ❌ HTTP 500 | Jinja `raise_exception('Unexpected reasoning effort ...')` |
+| 预设协议 | 适用模型 | 模板认可的强度档位 | 关思考写法 |
+|---|---|---|---|
+| `qwen4` | `l4-qwen4` | `low` / `high` / `xhigh` / `off`（`medium` 400、`auto` 500） | `enable_thinking: false` + `reasoning_effort: "off"` |
+| `qwen38` | `g4-qwen38` | `low` / `medium` / `xhigh`（不认 `high` / `off`，会 500） | 仅 `enable_thinking: false` |
+| `toggle` | `l4-glm47`、`g4-glm45` | 仅布尔 `enable_thinking`（忽略 `reasoning_effort`） | `enable_thinking: false` |
 
-**真正关掉思考**只有两条路：
+容器里的 `app/proxy.py`（`8091 → 127.0.0.1:8090`）会读取当前运行预设（`runtime_mode.json` 优先，其次 `settings.json`）自动按协议改写 `/v1/chat/completions` 请求体，其它路径原样透传，SSE 流式响应逐块转发：
 
-1. 服务端启动参数 `--reasoning off`（面板「思考强度」选 `off` 就是这个）；此时模板渲染
-   `Reasoning effort is set to off.` 且预闭合 `<think></think>`，实测 `reasoning_content` 长度 0、
-   短问答 78 token / 3.2 s。
-2. 客户端按请求发 `"chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "off"}`。
+| 客户端发来的 | `qwen4` 模式 | `qwen38` 模式 | `toggle` 模式 |
+|---|---|---|---|
+| `none / off / false` 或 `enable_thinking: false` | `enable_thinking:false, reasoning_effort:"off"` | `enable_thinking:false` | `enable_thinking:false` |
+| `auto / default` 或不发 | 透传（用服务端默认） | 透传 | 透传 |
+| `minimal` / `low` | `low` | `low` | `enable_thinking:true` (`toggle:on`) |
+| `medium` | `high` | `medium` | `enable_thinking:true` |
+| `high` | `high` | `xhigh` | `enable_thinking:true` |
+| `xhigh` / `max` | `xhigh` | `xhigh` | `enable_thinking:true` |
+| 其它未知值 | 丢弃 | 丢弃 | 丢弃 |
 
-注意两者互斥：服务端带 `--reasoning on --reasoning-effort high` 时，再发 `enable_thinking=false`
-会 500（`Conflicting thinking settings`）；服务端 `--reasoning off` 时，客户端发 `low/high/xhigh`
-同样 500。所以面板的 `auto` 档是「两个参数都不传」，留给客户端自己决定。
-
-Cherry Studio 的「思考强度：默认/关闭/自动」对这套服务端的实际效果：默认 = 用服务端设置；
-**关闭 = 发 `none`，会被静默忽略（仍思考）**；自动 = 发 `auto` 会 500。要做「一键关思考」，
-要么把服务端切成 `off`，要么在中间加一层改写 `chat_template_kwargs` 的代理。
-
-## 改写代理（8091）
-
-容器里除了面板（8099）还起了一个薄代理 `app/proxy.py`：`8091 → 127.0.0.1:8090`（容器内的隧道）。
-它只改写 `/v1/chat/completions` 的请求体，其它路径原样透传（`/health`、`/props`、`/v1/models`、`/slots`），
-SSE 流式响应逐块转发。
-
-| 客户端发来的 | 代理改写为 | 效果 |
-|---|---|---|
-| `reasoning_effort: none / off / false` 或 `enable_thinking: false` | `chat_template_kwargs:{enable_thinking:false, reasoning_effort:off}` | 真正关思考 |
-| `reasoning_effort: auto / default` 或不发 | 不干预 | 用服务端默认 |
-| `minimal` / `medium` / `max` | `low` / `high` / `xhigh` | 不再 400/500 |
-| `low` / `high` / `xhigh` | 原样转成 kwargs | 正常 |
-| 其它未知值 | 丢弃 | 避免 Jinja 500 |
-
-- 响应头 `x-proxy-effort` 会带上本次决策（`off`、`medium->high`、`passthrough` …），排查时看这个最快。
-- `GET /proxy/health` 返回上游健康与各决策计数。
-- 客户端把 Base URL 填 `http://<NAS>:8091/v1` 即可；直连 `8090` 仍然可用，但就没有改写能力。
-- Cherry Studio 的「思考强度：关闭」正是走 `none`，所以必须让它连 8091 才有效。
+- 响应头 `x-proxy-effort` 会带上本次决策（`off`、`high->xhigh`、`toggle:on`、`passthrough` …）。
+- `GET /proxy/health` 返回上游健康、`reasoning_mode` 与各决策计数。
+- 客户端把 Base URL 填 `http://<NAS>:8091/v1` 即可；直连 `8090` 仍然可用，但无自适应改写能力。
 
 ## 已知边界
 
