@@ -686,7 +686,7 @@
   .preset-cards {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
     margin-bottom: 12px;
   }
   @media (max-width: 560px) { .preset-cards { grid-template-columns: 1fr; } }
@@ -694,8 +694,8 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 11px 12px;
+    gap: 4px;
+    padding: 9px 11px;
     border-radius: var(--radius-sm);
     background: #0b0f15;
     border: 1px solid var(--border);
@@ -718,7 +718,37 @@
     outline-offset: 2px;
   }
   .preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; font-size: 13px; }
+  .preset-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .preset-name > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gpu-tag {
+    flex: 0 0 auto;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong);
+    color: var(--fg);
+  }
+  .gpu-tag.l4 {
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(59, 130, 246, 0.4);
+    color: #93c5fd;
+  }
+  .gpu-tag.g4 {
+    background: rgba(168, 85, 247, 0.15);
+    border-color: rgba(168, 85, 247, 0.42);
+    color: #d8b4fe;
+  }
   .preset-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--muted); }
+  .preset-desc {
+    font-size: 11.5px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
   .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-bottom: 10px; }
   @media (max-width: 560px) { .form-grid { grid-template-columns: 1fr; } }
@@ -1218,7 +1248,7 @@
       </div>
 
       <form id="settingsForm">
-        <div class="field-label" style="margin-bottom:6px"><span>GPU × 量化预设</span></div>
+        <div class="field-label" style="margin-bottom:6px"><span>GPU × 模型预设</span></div>
         <div class="preset-cards" id="presetCards"></div>
 
         <div class="form-grid">
@@ -1228,7 +1258,7 @@
           </div>
           <div class="field">
             <div class="field-label"><label for="fSession">Colab 会话名</label></div>
-            <input id="fSession" type="text" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,31}" placeholder="ctl">
+            <input id="fSession" type="text" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" placeholder="ctl">
           </div>
         </div>
 
@@ -1689,12 +1719,13 @@
   function renderPresetUI(st) {
     const meta = st.presets_meta || {};
     const presets = st.presets || {};
-    const curKey = (st.settings && st.settings.preset) || 'l4-q2';
+    const fallbackKey = Object.keys(presets)[0] || 'l4-glm47';
+    const curKey = (st.settings && st.settings.preset) || fallbackKey;
     const curMeta = meta[curKey] || {};
 
     // Compact single-line spec summary in Control Card
     if (curMeta.gpu) {
-      $('presetSpecs').textContent = `${curMeta.gpu} · 显存 ${curMeta.vram_hint || '-'} · ${Math.round((curMeta.ctx || 65536) / 1024)}K · ${curMeta.speed_hint || ''}`;
+      $('presetSpecs').textContent = `${curMeta.gpu} · ${curMeta.model_short || curMeta.quant} · ${curMeta.quant} · ${Math.round((curMeta.ctx || 131072) / 1024)}K · 显存 ${curMeta.vram_hint || '-'} · ${curMeta.speed_hint || ''}`;
     } else {
       $('presetSpecs').textContent = presets[curKey] || curKey;
     }
@@ -1715,22 +1746,38 @@
 
       const top = document.createElement('div');
       top.className = 'preset-top';
+      const nameWrap = document.createElement('span');
+      nameWrap.className = 'preset-name';
+      if (m.gpu) {
+        const gpuTag = document.createElement('span');
+        gpuTag.className = 'gpu-tag ' + String(m.gpu).toLowerCase();
+        gpuTag.textContent = m.gpu;
+        nameWrap.appendChild(gpuTag);
+      }
       const title = document.createElement('span');
-      title.textContent = m.gpu ? `${m.gpu} · ${m.quant}` : label;
+      title.textContent = m.model_short || m.quant || label;
+      nameWrap.appendChild(title);
+
       const spd = document.createElement('span');
       spd.className = 'mono';
       spd.style.fontSize = '11.5px';
       spd.style.color = 'var(--accent-hi)';
       spd.textContent = m.speed_hint || '';
-      top.append(title, spd);
+      top.append(nameWrap, spd);
 
       const sub = document.createElement('div');
       sub.className = 'preset-meta';
       sub.textContent = m.size_gb
-        ? `${m.size_gb} GB · 显存 ${m.vram_hint || '-'} · ${Math.round((m.ctx || 65536)/1024)}K · np=${m.np || 1}`
+        ? `${m.quant} · ${Math.round((m.ctx || 131072) / 1024)}K · ${m.size_gb} GB · 显存 ${m.vram_hint || '-'}`
         : label;
 
       lbl.append(radio, top, sub);
+      if (m.desc) {
+        const desc = document.createElement('div');
+        desc.className = 'preset-desc';
+        desc.textContent = m.desc;
+        lbl.appendChild(desc);
+      }
       box.appendChild(lbl);
     }
   }
@@ -1759,7 +1806,7 @@
     // KPI 1: Instance & Channel
     const activePreset = st.preset || (st.settings && st.settings.preset) || '';
     const pm = (st.presets_meta && st.presets_meta[activePreset]) || null;
-    $('kpiPreset').textContent = pm ? `${pm.gpu} · ${pm.quant}` : ((st.presets && st.presets[activePreset]) || activePreset || '—');
+    $('kpiPreset').textContent = pm ? `${pm.gpu} · ${pm.model_short || pm.quant}` : ((st.presets && st.presets[activePreset]) || activePreset || '—');
     $('kpiSession').textContent = st.session || (st.settings && st.settings.session_name) || 'ctl';
     $('kpiTunnel').textContent = `隧道: ${st.tunnel ? '已连通' : '未连接'}`;
     $('kpiTunnel').style.color = st.tunnel ? '#86efac' : 'var(--muted)';
@@ -2423,7 +2470,7 @@
     e.preventDefault();
     const selPreset = document.querySelector('input[name="preset"]:checked');
     const body = {
-      preset: selPreset ? selPreset.value : 'l4-q2',
+      preset: selPreset ? selPreset.value : 'l4-glm47',
       idle_minutes: parseInt($('fIdle').value || '15', 10),
       auto_stop: $('fAuto').checked,
       reasoning: $('fThink').value,

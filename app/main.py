@@ -41,51 +41,103 @@ LOG_MAX_BYTES = 2 * 1024 * 1024
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 DEFAULTS = {
-    "preset": "l4-q2",
+    "preset": "l4-glm47",
     "idle_minutes": 15,
     "auto_stop": True,
     "api_token": "",
     "llama_api_key": "qwen4-local-2026",
     "model_alias": "qwen4-abl",
-    "reasoning": "high",  # off | auto | low | high | xhigh（实测模板档位）
+    "reasoning": "high",  # off | auto | low | high | xhigh
     "session_name": "ctl",
     "port": 8090,
 }
 
 PRESETS = {
-    "l4-q2": {
-        "label": "L4 24GB × Q2_K_XL（26 GB）",
+    "l4-glm47": {
+        "label": "L4 · GLM-4.7-Flash (IQ4_XS · 128K)",
+        "model_short": "GLM-4.7-Flash",
+        "desc": "日常省 CU · 中文自然 · 快启动",
         "gpu": "L4",
-        "quant": "UD-Q2_K_XL",
-        "ctx": 65536,
+        "quant": "IQ4_XS",
+        "ctx": 131072,
         "np": 1,
-        "ple_cpu": True,
-        "size_gb": 26,
-        "vram_hint": "~16 GB",
-        "speed_hint": "~45 tok/s",
+        "ple_cpu": False,
+        "kv_type": "q8_0",
+        "reasoning_mode": "toggle",
+        "size_gb": 16,
+        "vram_hint": "~20 GB",
+        "speed_hint": "~55 tok/s",
+        "repo_base": "https://huggingface.co/DavidAU/GLM-4.7-Flash-Uncensored-Heretic-NEO-CODE-Imatrix-MAX-GGUF/resolve/main",
         "shards": [
-            ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00001-of-00002.gguf", 16161538144),
-            ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00002-of-00002.gguf", 11520258240),
+            ("GLM-4.7-Flash-Uncen-Hrt-NEO-CODE-MAX-imat-D_AU-IQ4_XS.gguf", 16407478208),
         ],
     },
-    "g4-q8": {
-        "label": "G4 96GB × Q8_K_XL（62 GB）",
-        "gpu": "G4",
-        "quant": "UD-Q8_K_XL",
-        "ctx": 65536,
-        "np": 2,
-        "ple_cpu": False,
-        "size_gb": 62,
-        "vram_hint": "~39 GB",
-        "speed_hint": "~125 tok/s",
+    "l4-qwen4": {
+        "label": "L4 · Qwen4-35B (UD-Q3_K_XL · 192K)",
+        "model_short": "Qwen4-35B",
+        "desc": "省 CU 长文 · 192K 窗口",
+        "gpu": "L4",
+        "quant": "UD-Q3_K_XL",
+        "ctx": 196608,
+        "np": 1,
+        "ple_cpu": True,
+        "kv_type": "q8_0",
+        "reasoning_mode": "effort",
+        "size_gb": 31,
+        "vram_hint": "~21 GB",
+        "speed_hint": "~40 tok/s",
+        "repo_base": "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/UD-Q3_K_XL",
         "shards": [
-            ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00001-of-00002.gguf", 40530169952),
-            ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00002-of-00002.gguf", 21760487616),
+            ("Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00001-of-00002.gguf", 19360743520),
+            ("Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00002-of-00002.gguf", 11520258240),
+        ],
+    },
+    "g4-qwen38": {
+        "label": "G4 · Qwen3.8-180B (i1-IQ4_XS · 256K)",
+        "model_short": "Qwen3.8-180B",
+        "desc": "超长文与超长翻译主力 · 256K",
+        "gpu": "G4",
+        "quant": "i1-IQ4_XS",
+        "ctx": 262144,
+        "np": 1,
+        "ple_cpu": True,
+        "kv_type": "q8_0",
+        "reasoning_mode": "effort",
+        "size_gb": 97,
+        "vram_hint": "~70 GB",
+        "speed_hint": "~75 tok/s",
+        "repo_base": "https://huggingface.co/mradermacher/Qwen3.8-Flash-Next-Uncensored-i1-GGUF/resolve/main",
+        "shards": [
+            ("Qwen3.8-Flash-Next-Uncensored.i1-IQ4_XS.gguf", 97473155360),
+        ],
+    },
+    "g4-glm45": {
+        "label": "G4 · GLM-4.5-Air (Q4_K_M · 128K)",
+        "model_short": "GLM-4.5-Air",
+        "desc": "去 AI 味 Unslop · 中长篇写作",
+        "gpu": "G4",
+        "quant": "Q4_K_M",
+        "ctx": 131072,
+        "np": 1,
+        "ple_cpu": False,
+        "kv_type": "q8_0",
+        "reasoning_mode": "toggle",
+        "size_gb": 74,
+        "vram_hint": "~84 GB",
+        "speed_hint": "~65 tok/s",
+        "repo_base": "https://huggingface.co/mr-andrey-isachenko/Tenet-GLM-4.5-Air-106B-A12B-Abliterated-Unslop-v3-GGUF/resolve/main",
+        "shards": [
+            ("Tenet-GLM-4.5-Air-106B-A12B-Abliterated-Unslop-v3-Q4_K_M-00001-of-00002.gguf", 44674498720),
+            ("Tenet-GLM-4.5-Air-106B-A12B-Abliterated-Unslop-v3-Q4_K_M-00002-of-00002.gguf", 29770534048),
         ],
     },
 }
 
-HF_REPO = "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main"
+LEGACY_PRESET_MAP = {
+    "l4-q2": "l4-qwen4",
+    "g4-q8": "g4-qwen38",
+}
+
 LLAMA_REL = "https://github.com/ggml-org/llama.cpp/releases/download/b12977"
 
 # ---------------------------------------------------------------- state
@@ -131,6 +183,8 @@ def load_settings() -> dict:
                 s.update(raw)
         except Exception:
             pass
+    if s.get("preset") not in PRESETS:
+        s["preset"] = LEGACY_PRESET_MAP.get(s.get("preset"), DEFAULTS["preset"])
     return s
 
 
@@ -315,25 +369,31 @@ def kill_tunnel() -> None:
 def bootstrap_src(preset: dict, s: dict) -> str:
     shards = ", ".join(f'({name!r}, {size})' for name, size in preset["shards"])
     return f'''import os, subprocess, sys, time, urllib.request
+MODEL_SHORT = {preset["model_short"]!r}
 QUANT = {preset["quant"]!r}
 CTX = {preset["ctx"]}
 NP = {preset["np"]}
 PLE_CPU = {preset["ple_cpu"]!r}
+KV_TYPE = {preset.get("kv_type", "q8_0")!r}
+REASONING_MODE = {preset.get("reasoning_mode", "effort")!r}
 APIKEY = {s["llama_api_key"]!r}
 ALIAS = {s.get("model_alias", "qwen4-abl")!r}
 REASONING = {s.get("reasoning", "high")!r}
-# off   -> --reasoning off（模板 effort 直接为 off，预闭合 <think>）
-# auto  -> 两个参数都不传，交给会话/模板默认（等于 high，但允许客户端自行发 enable_thinking=false）
-# low/high/xhigh -> 实测模板支持的档位
+# off   -> --reasoning off
+# auto  -> 不传服务端开关，由客户端/代理控制
+# low/high/xhigh -> effort 架构传 --reasoning-effort；toggle 架构仅开 --reasoning on
 if REASONING == "off":
     REASON_ARGS = ["--reasoning", "off"]
 elif REASONING in ("low", "high", "xhigh"):
-    REASON_ARGS = ["--reasoning", "on", "--reasoning-effort", REASONING]
+    if REASONING_MODE == "effort":
+        REASON_ARGS = ["--reasoning", "on", "--reasoning-effort", REASONING]
+    else:
+        REASON_ARGS = ["--reasoning", "on"]
 else:
     REASON_ARGS = []
 PORT = {s["port"]}
 SHARDS = [{shards}]
-HF = {HF_REPO!r}
+REPO_BASE = {preset["repo_base"]!r}
 REL = {LLAMA_REL!r}
 ROOT = "/content"
 LL = ROOT + "/llama128"
@@ -385,8 +445,17 @@ if "CUDA0" not in dev.stdout:
     # 不在这里硬失败：有时只是 cudart 少拷了一个，日志留下来给面板显示
     say("ERROR: llama.cpp 看不到 CUDA 设备（会退化成 CPU，解码只有 ~7 t/s）")
 
+keep_files = {{name for name, _ in SHARDS}}
+for fn in os.listdir(MODELS):
+    if fn.endswith(".gguf") and fn not in keep_files:
+        try:
+            os.remove(os.path.join(MODELS, fn))
+            say("cleanup old model:", fn)
+        except Exception:
+            pass
+
 for name, size in SHARDS:
-    if not dl(HF + "/" + QUANT + "/" + name, MODELS + "/" + name, size):
+    if not dl(REPO_BASE + "/" + name, MODELS + "/" + name, size):
         say("ERROR: download failed:", name)
         sys.exit(1)
 
@@ -401,6 +470,8 @@ cmd = [LLDIR + "/llama-server", "-m", MODELS + "/" + SHARDS[0][0],
        "--temp", "0.85", "--top-p", "0.92", "--top-k", "60",
        "--min-p", "0.05", "--repeat-penalty", "1.10", "--presence-penalty", "0.2",
        "--host", "127.0.0.1", "--port", str(PORT)]
+if KV_TYPE:
+    cmd += ["-ctk", KV_TYPE, "-ctv", KV_TYPE]
 if PLE_CPU:
     cmd += ["-ot", "per_layer_token_embd=CPU"]
 
@@ -427,7 +498,7 @@ if not ok:
     except Exception:
         pass
 else:
-    say("ready:", QUANT, "ctx", CTX, "np", NP)
+    say("ready:", MODEL_SHORT, QUANT, "ctx", CTX, "np", NP, "kv", KV_TYPE or "f16")
 '''
 
 
@@ -675,6 +746,7 @@ def tick() -> None:
     active = probe_activity(port, s["llama_api_key"]) if health else False
     tail_str = "" if health else boot_tail()
 
+    was_healthy = snap["health"]
     should_idle_stop = False
     should_retry_boot = False
     with LOCK:
@@ -682,7 +754,10 @@ def tick() -> None:
             return
         STATE["health"] = health
         if health:
-            if active:
+            if not was_healthy:
+                STATE["last_activity"] = now()
+                STATE["step"] = ""
+            elif active:
                 STATE["last_activity"] = now()
             idle = now() - STATE["last_activity"]
             if s["auto_stop"] and idle > s["idle_minutes"] * 60:
@@ -881,11 +956,15 @@ def api_state(request: Request) -> dict:
     st["presets_meta"] = {
         k: {
             "label": v["label"],
+            "model_short": v["model_short"],
+            "desc": v["desc"],
             "gpu": v["gpu"],
             "quant": v["quant"],
             "ctx": v["ctx"],
             "np": v["np"],
             "ple_cpu": v["ple_cpu"],
+            "kv_type": v["kv_type"],
+            "reasoning_mode": v["reasoning_mode"],
             "size_gb": v["size_gb"],
             "vram_hint": v["vram_hint"],
             "speed_hint": v["speed_hint"],
