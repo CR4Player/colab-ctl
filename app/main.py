@@ -500,8 +500,8 @@ cmd = [LLDIR + "/llama-server", "-m", MODELS + "/" + SHARDS[0][0],
        "-c", str(CTX), "-np", str(NP), "--jinja", "--alias", ALIAS,
        "--api-key", APIKEY,
        *REASON_ARGS,
-       "--temp", "0.85", "--top-p", "0.92", "--top-k", "60",
-       "--min-p", "0.05", "--repeat-penalty", "1.10", "--presence-penalty", "0.2",
+       "--temp", "0.80", "--top-p", "0.90", "--top-k", "20",
+       "--min-p", "0.05", "--repeat-penalty", "1.0", "--presence-penalty", "0.0",
        "--host", "127.0.0.1", "--port", str(PORT)]
 if KV_TYPE:
     cmd += ["-ctk", KV_TYPE, "-ctv", KV_TYPE]
