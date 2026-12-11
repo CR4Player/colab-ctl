@@ -971,6 +971,23 @@
   }
   dialog h1 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
   dialog p { margin: 0 0 14px; font-size: 13.5px; color: var(--muted); }
+  .dlg-wide { width: min(600px, calc(100vw - 32px)); }
+  .dlg-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 2px 0 12px;
+  }
+  .dlg-warn {
+    margin-bottom: 12px;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    background: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fde68a;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
   .dlg-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
 
   /* Toast Stack in Top Layer via popover="manual" */
@@ -1248,9 +1265,6 @@
       </div>
 
       <form id="settingsForm">
-        <div class="field-label" style="margin-bottom:6px"><span>GPU × 模型预设</span></div>
-        <div class="preset-cards" id="presetCards"></div>
-
         <div class="form-grid">
           <div class="field">
             <div class="field-label"><label for="fAlias">模型 ID</label></div>
@@ -1375,6 +1389,18 @@
   <span>colab-ctl</span>
   <span class="mono">8099 面板 · 8091 代理 · 8090 直连</span>
 </footer>
+
+<!-- Start Session & Preset Picker Dialog -->
+<dialog id="dlgStart" class="dlg-wide" closedby="any" aria-labelledby="dlgStartTitle">
+  <h1 id="dlgStartTitle">选择模型预设并启动会话</h1>
+  <div id="dlgStartSummary" class="dlg-summary"></div>
+  <div id="dlgStartDirtyWarn" class="dlg-warn" hidden>检测到「运行配置」有未保存的修改，确认启动时将自动保存并生效。</div>
+  <div class="preset-cards" id="startPresetCards" role="radiogroup" aria-label="选择启动预设"></div>
+  <div class="dlg-actions">
+    <button type="button" id="btnStartCancel" class="btn-ghost">取消</button>
+    <button type="button" id="btnStartConfirm" class="btn-primary">确认启动</button>
+  </div>
+</dialog>
 
 <!-- Stop Confirmation Dialog -->
 <dialog id="dlgStop" closedby="any" aria-labelledby="dlgStopTitle">
@@ -1720,7 +1746,7 @@
   function renderPresetUI(st) {
     const meta = st.presets_meta || {};
     const presets = st.presets || {};
-    const fallbackKey = Object.keys(presets)[0] || 'l4-glm47';
+    const fallbackKey = Object.keys(presets)[0] || 'l4-qwen4';
     const curKey = (st.settings && st.settings.preset) || fallbackKey;
     const curMeta = meta[curKey] || {};
 
@@ -1730,9 +1756,36 @@
     } else {
       $('presetSpecs').textContent = presets[curKey] || curKey;
     }
+  }
 
-    if (formInited) return;
-    const box = $('presetCards');
+  function openStartDialog() {
+    if (!lastState || !lastState.presets) {
+      showToast('尚未同步服务器状态，请稍候', 'warn');
+      return;
+    }
+    const meta = lastState.presets_meta || {};
+    const presets = lastState.presets || {};
+    const fallbackKey = Object.keys(presets)[0] || 'l4-qwen4';
+    const curKey = (lastState.settings && lastState.settings.preset) || fallbackKey;
+
+    const sumEl = $('dlgStartSummary');
+    sumEl.innerHTML = '';
+    const summaryItems = [
+      `会话 ${$('fSession').value.trim() || 'ctl'}`,
+      `思考 ${$('fThink').value || 'high'}`,
+      `自动停 ${$('fAuto').checked ? ($('fIdle').value || '15') + 'm' : '关'}`,
+      `模型ID ${$('fAlias').value.trim() || 'qwen4-abl'}`,
+    ];
+    for (const text of summaryItems) {
+      const chip = document.createElement('span');
+      chip.className = 'stat-chip';
+      chip.textContent = text;
+      sumEl.appendChild(chip);
+    }
+
+    $('dlgStartDirtyWarn').hidden = !formDirty;
+
+    const box = $('startPresetCards');
     box.innerHTML = '';
     for (const [k, label] of Object.entries(presets)) {
       const m = meta[k] || {};
@@ -1740,10 +1793,9 @@
       lbl.className = 'preset-opt';
       const radio = document.createElement('input');
       radio.type = 'radio';
-      radio.name = 'preset';
+      radio.name = 'startPreset';
       radio.value = k;
       if (k === curKey) radio.checked = true;
-      radio.addEventListener('change', markDirty);
 
       const top = document.createElement('div');
       top.className = 'preset-top';
@@ -1781,6 +1833,7 @@
       }
       box.appendChild(lbl);
     }
+    $('dlgStart').showModal();
   }
 
   function renderState(st) {
@@ -2447,18 +2500,38 @@
     try { await copyText(err); showToast('已复制错误信息', 'info'); } catch {}
   };
 
-  $('btnAction').onclick = async () => {
+  $('btnAction').onclick = () => {
     const mode = $('btnAction').dataset.action;
     if (mode === 'start') {
-      try {
-        await api('/api/start', { method: 'POST' });
-        showToast('正在启动 Colab 会话…', 'info');
-      } catch (e) {
-        showToast(e.message, 'err', 5000);
-      }
-      refreshState();
+      openStartDialog();
     } else if (mode === 'stop') {
       $('dlgStop').showModal();
+    }
+  };
+
+  $('btnStartCancel').onclick = () => $('dlgStart').close('cancel');
+
+  $('btnStartConfirm').onclick = async () => {
+    const btn = $('btnStartConfirm');
+    btn.disabled = true;
+    try {
+      if (formDirty) {
+        const saved = await saveSettingsForm(false);
+        if (!saved) return;
+      }
+      const sel = document.querySelector('input[name="startPreset"]:checked');
+      const fallbackKey = (lastState && lastState.presets && Object.keys(lastState.presets)[0]) || 'l4-qwen4';
+      const chosen = sel ? sel.value : fallbackKey;
+      await api('/api/start', { method: 'POST', body: JSON.stringify({ preset: chosen }) });
+      $('dlgStart').close('confirm');
+      const pm = lastState && lastState.presets_meta && lastState.presets_meta[chosen];
+      const tag = pm ? `${pm.gpu} · ${pm.model_short || pm.quant}` : chosen;
+      showToast(`已提交启动（${tag}）`, 'info');
+      refreshState();
+    } catch (e) {
+      showToast(e.message, 'err', 5000);
+    } finally {
+      btn.disabled = false;
     }
   };
 
@@ -2467,11 +2540,8 @@
     await refreshAll();
   };
 
-  $('settingsForm').onsubmit = async e => {
-    e.preventDefault();
-    const selPreset = document.querySelector('input[name="preset"]:checked');
+  async function saveSettingsForm(refreshAfter = true) {
     const body = {
-      preset: selPreset ? selPreset.value : 'l4-glm47',
       idle_minutes: parseInt($('fIdle').value || '15', 10),
       auto_stop: $('fAuto').checked,
       reasoning: $('fThink').value,
@@ -2489,7 +2559,7 @@
     } else if (!hasRemoteTok) {
       showToast('请先输入要启用的访问令牌', 'warn');
       $('fToken').focus();
-      return;
+      return false;
     }
 
     try {
@@ -2504,10 +2574,17 @@
       setDirty(false);
       $('savedHint').textContent = `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
       showToast('设置已保存', 'ok');
-      refreshState();
+      if (refreshAfter) refreshState();
+      return true;
     } catch (err) {
       showToast(err.message, 'err', 5000);
+      return false;
     }
+  }
+
+  $('settingsForm').onsubmit = async e => {
+    e.preventDefault();
+    await saveSettingsForm(true);
   };
 
   // Tabs & range switchers

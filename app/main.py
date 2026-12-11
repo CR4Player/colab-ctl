@@ -42,7 +42,7 @@ LOG_MAX_BYTES = 2 * 1024 * 1024
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 DEFAULTS = {
-    "preset": "l4-glm47",
+    "preset": "l4-qwen4",
     "idle_minutes": 15,
     "auto_stop": True,
     "api_token": "",
@@ -54,34 +54,16 @@ DEFAULTS = {
 }
 
 PRESETS = {
-    "l4-glm47": {
-        "label": "L4 · GLM-4.7-Flash (IQ4_XS · 128K)",
-        "model_short": "GLM-4.7-Flash",
-        "desc": "日常省 CU · 中文自然 · 快启动",
-        "gpu": "L4",
-        "quant": "IQ4_XS",
-        "ctx": 131072,
-        "np": 1,
-        "ple_cpu": False,
-        "kv_type": "q8_0",
-        "reasoning_mode": "toggle",
-        "size_gb": 16,
-        "vram_hint": "~20 GB",
-        "speed_hint": "~55 tok/s",
-        "repo_base": "https://huggingface.co/DavidAU/GLM-4.7-Flash-Uncensored-Heretic-NEO-CODE-Imatrix-MAX-GGUF/resolve/main",
-        "shards": [
-            ("GLM-4.7-Flash-Uncen-Hrt-NEO-CODE-MAX-imat-D_AU-IQ4_XS.gguf", 16407478208),
-        ],
-    },
     "l4-qwen4": {
         "label": "L4 · Qwen4-35B (UD-Q3_K_XL · 192K)",
         "model_short": "Qwen4-35B",
-        "desc": "省 CU 长文 · 192K 窗口",
+        "desc": "省 CU 极速 · 全进显存 192K",
         "gpu": "L4",
         "quant": "UD-Q3_K_XL",
         "ctx": 196608,
         "np": 1,
         "ple_cpu": True,
+        "ot_rules": ["per_layer_token_embd=CPU"],
         "kv_type": "q8_0",
         "reasoning_mode": "qwen4",
         "size_gb": 31,
@@ -93,6 +75,27 @@ PRESETS = {
             ("Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00002-of-00002.gguf", 11520258240),
         ],
     },
+    "l4-qwen4-q4xl": {
+        "label": "L4 · Qwen4-35B (UD-Q4_K_XL · 256K)",
+        "model_short": "Qwen4-35B Q4XL",
+        "desc": "省 CU 高精 · 逼近 Q8 · 256K",
+        "gpu": "L4",
+        "quant": "UD-Q4_K_XL",
+        "ctx": 262144,
+        "np": 1,
+        "ple_cpu": True,
+        "ot_rules": ["per_layer_token_embd=CPU", r"blk\.(2[89]|3[0-9]|40)\.ffn_.*_exps=CPU"],
+        "kv_type": "q8_0",
+        "reasoning_mode": "qwen4",
+        "size_gb": 36,
+        "vram_hint": "~21 GB",
+        "speed_hint": "~28 tok/s",
+        "repo_base": "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/UD-Q4_K_XL",
+        "shards": [
+            ("Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144),
+            ("Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
+        ],
+    },
     "g4-qwen38": {
         "label": "G4 · Qwen3.8-180B (i1-IQ4_XS · 256K)",
         "model_short": "Qwen3.8-180B",
@@ -102,6 +105,7 @@ PRESETS = {
         "ctx": 262144,
         "np": 1,
         "ple_cpu": True,
+        "ot_rules": ["per_layer_token_embd=CPU"],
         "kv_type": "q8_0",
         "reasoning_mode": "qwen38",
         "size_gb": 97,
@@ -121,6 +125,7 @@ PRESETS = {
         "ctx": 131072,
         "np": 1,
         "ple_cpu": False,
+        "ot_rules": [],
         "kv_type": "q8_0",
         "reasoning_mode": "toggle",
         "size_gb": 74,
@@ -136,6 +141,7 @@ PRESETS = {
 
 LEGACY_PRESET_MAP = {
     "l4-q2": "l4-qwen4",
+    "l4-glm47": "l4-qwen4-q4xl",
     "g4-q8": "g4-qwen38",
 }
 
@@ -396,7 +402,7 @@ MODEL_SHORT = {preset["model_short"]!r}
 QUANT = {preset["quant"]!r}
 CTX = {preset["ctx"]}
 NP = {preset["np"]}
-PLE_CPU = {preset["ple_cpu"]!r}
+OT_RULES = {preset.get("ot_rules", [])!r}
 KV_TYPE = {preset.get("kv_type", "q8_0")!r}
 REASONING_MODE = {preset.get("reasoning_mode", "qwen4")!r}
 APIKEY = {s["llama_api_key"]!r}
@@ -499,8 +505,8 @@ cmd = [LLDIR + "/llama-server", "-m", MODELS + "/" + SHARDS[0][0],
        "--host", "127.0.0.1", "--port", str(PORT)]
 if KV_TYPE:
     cmd += ["-ctk", KV_TYPE, "-ctv", KV_TYPE]
-if PLE_CPU:
-    cmd += ["-ot", "per_layer_token_embd=CPU"]
+for _rule in OT_RULES:
+    cmd += ["-ot", _rule]
 
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = LLDIR + ":/usr/lib64-nvidia"
@@ -1048,16 +1054,34 @@ def api_proxy(request: Request) -> dict:
 
 
 @app.post("/api/start")
-def api_start(request: Request) -> dict:
+async def api_start(request: Request) -> dict:
     require(request)
+    chosen_preset = None
+    raw = await request.body()
+    if raw and raw.strip():
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise HTTPException(status_code=400, detail="body must be valid JSON")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be a JSON object")
+        if "preset" in body and body["preset"] is not None:
+            if body["preset"] not in PRESETS:
+                raise HTTPException(status_code=400, detail="无效的 preset")
+            chosen_preset = body["preset"]
+
     with LOCK:
         if STATE["state"] in ("starting", "running", "stopping"):
             raise HTTPException(status_code=409, detail=f"当前状态 {STATE['state']}")
+        if chosen_preset is not None:
+            save_settings({"preset": chosen_preset})
+        cur_preset = chosen_preset or load_settings()["preset"]
         STATE.update(
             state="starting",
             step="准备启动",
             error="",
             stop_reason="",
+            preset=cur_preset,
             since=now(),
             last_activity=now(),
             health=False,
@@ -1067,7 +1091,7 @@ def api_start(request: Request) -> dict:
         TUNNEL_RETRY.update(next=0.0, delay=20)
         TUNNEL_FAILS["n"] = 0
     threading.Thread(target=do_start, daemon=True).start()
-    return {"ok": True}
+    return {"ok": True, "preset": cur_preset}
 
 
 @app.post("/api/stop")

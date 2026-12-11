@@ -81,12 +81,12 @@ docker compose up -d --build
 
 | key | 硬件 | 模型 & 量化 | 上下文 | 显存 / 速度 | 备注 |
 |---|---|---|---|---|---|
-| `l4-glm47` | L4 24 GB | GLM-4.7-Flash `IQ4_XS`（16 GB） | 128K | ~20 GB / ~55 tok/s | 日常省 CU 首选，MLA 极省 KV，中文自然，冷启约 1 分钟 |
-| `l4-qwen4` | L4 24 GB | Qwen4-35B `UD-Q3_K_XL`（31 GB） | 192K | ~21 GB / ~40 tok/s | 省 CU 长文窗口，PLE 表放 CPU（`-ot per_layer_token_embd=CPU`） |
+| `l4-qwen4` | L4 24 GB | Qwen4-35B `UD-Q3_K_XL`（31 GB） | 192K | ~21 GB / ~40 tok/s | 省 CU 极速档，仅 PLE 表放 CPU |
+| `l4-qwen4-q4xl` | L4 24 GB | Qwen4-35B `UD-Q4_K_XL`（36 GB） | 256K | ~21 GB / ~28 tok/s | 省 CU 高精档，PLE + 后段路由专家（28–40 层）放 CPU，逼近 Q8 |
 | `g4-qwen38` | G4 96 GB | Qwen3.8-180B `i1-IQ4_XS`（97 GB） | 256K | ~70 GB / ~75 tok/s | 超长文写作与超长翻译主力，PLE/Engram 放 CPU |
 | `g4-glm45` | G4 96 GB | GLM-4.5-Air `Q4_K_M`（74 GB） | 128K | ~84 GB / ~65 tok/s | Tenet-Unslop 去 AI 味微调，中长篇中文小说特化 |
 
-远程引导脚本由面板按预设**现场生成**再 `colab exec -f` 过去：下 llama.cpp（b12977 cuda-12.8）、清理旧 `.gguf` 残留、下载对应模型分片、以 `-np 1 -ctk q8_0 -ctv q8_0 -fa on` 拉起 `llama-server`（其中 `l4-qwen4` 传入 `low/high/xhigh`，`g4-qwen38` 自动适配为 `low/medium/xhigh`，GLM 系按开关模式传 `--reasoning on/off`）。`/content` 是临时盘，新会话冷启动时 HF 直连约 1–6 分钟；旧预设名 `l4-q2` / `g4-q8` 会自动迁移到 `l4-qwen4` / `g4-qwen38`。
+点击面板右上角「启动会话」时会弹出预设选择确认框（如有未保存的运行配置修改会在确认启动时自动保存），随后按所选预设**现场生成**引导脚本再 `colab exec -f` 过去：下 llama.cpp（b12977 cuda-12.8）、清理旧 `.gguf` 残留、下载对应模型分片、以 `-np 1 -ctk q8_0 -ctv q8_0 -fa on` 拉起 `llama-server`（其中 `l4-qwen4` / `l4-qwen4-q4xl` 传入 `low/high/xhigh`，`g4-qwen38` 自动适配为 `low/medium/xhigh`，`g4-glm45` 按开关模式传 `--reasoning on/off`）。`/content` 是临时盘，新会话冷启动时 HF 直连约 2–6 分钟；旧预设名 `l4-q2` / `l4-glm47` / `g4-q8` 会自动迁移到 `l4-qwen4` / `l4-qwen4-q4xl` / `g4-qwen38`。
 
 ## 思考强度与 8091 自适应改写代理
 
@@ -94,9 +94,9 @@ docker compose up -d --build
 
 | 预设协议 | 适用模型 | 模板认可的强度档位 | 关思考写法 |
 |---|---|---|---|
-| `qwen4` | `l4-qwen4` | `low` / `high` / `xhigh` / `off`（`medium` 400、`auto` 500） | `enable_thinking: false` + `reasoning_effort: "off"` |
+| `qwen4` | `l4-qwen4`、`l4-qwen4-q4xl` | `low` / `high` / `xhigh` / `off`（`medium` 400、`auto` 500） | `enable_thinking: false` + `reasoning_effort: "off"` |
 | `qwen38` | `g4-qwen38` | `low` / `medium` / `xhigh`（不认 `high` / `off`，会 500） | 仅 `enable_thinking: false` |
-| `toggle` | `l4-glm47`、`g4-glm45` | 仅布尔 `enable_thinking`（忽略 `reasoning_effort`） | `enable_thinking: false` |
+| `toggle` | `g4-glm45` | 仅布尔 `enable_thinking`（忽略 `reasoning_effort`） | `enable_thinking: false` |
 
 容器里的 `app/proxy.py`（`8091 → 127.0.0.1:8090`）会读取当前运行预设（`runtime_mode.json` 优先，其次 `settings.json`）自动按协议改写 `/v1/chat/completions` 请求体，其它路径原样透传，SSE 流式响应逐块转发：
 

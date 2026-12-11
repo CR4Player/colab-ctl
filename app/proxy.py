@@ -32,11 +32,12 @@ CHAT_PATHS = ("/v1/chat/completions", "/v1/completions")
 OFF_VALUES = {"none", "off", "false", "0", "no", "disabled"}
 VALID_MODES = ("qwen4", "qwen38", "toggle")
 PRESET_REASONING_MODES = {
-    "l4-glm47": "toggle",
     "l4-qwen4": "qwen4",
+    "l4-qwen4-q4xl": "qwen4",
     "g4-qwen38": "qwen38",
     "g4-glm45": "toggle",
     "l4-q2": "qwen4",
+    "l4-glm47": "qwen4",
     "g4-q8": "qwen38",
 }
 QWEN4_PASSTHROUGH = {"low", "high", "xhigh"}
